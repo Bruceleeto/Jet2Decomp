@@ -1,6 +1,6 @@
 /* Vertices, processed on the CPU: the fixed pipeline's transform and lighting, and the Xbox's vertex programs. */
-#ifndef GL_VERTEX_H
-#define GL_VERTEX_H
+#ifndef DRAW_VERTEX_H
+#define DRAW_VERTEX_H
 #include <stdint.h>
 #include <xtl.h>
 

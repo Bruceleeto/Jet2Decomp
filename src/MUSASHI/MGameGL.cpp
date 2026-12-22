@@ -1924,6 +1924,11 @@ HRESULT __stdcall CMGameGL::LoadTexture(UINT slot, TextureDesc * desc) {
 	DWORD type;
 	sourceFormat = -1;
 	format = -1;
+	if (desc->flags & TEXTURE_CONVERTED) {   // not of the original
+		freeFromSomeTextureArray(slot);
+		g_someTextureArray[slot] = RenderConverted(desc);
+		return S_OK;
+	}
 	hr = ChooseTextureFormats(slot, desc, &sourceFormat, &format);
 	if (hr >= 0) {
 		kind = desc->flags & 0xF000000;

@@ -38,3 +38,6 @@ void RenderDraw(D3DPRIMITIVETYPE, UINT, const void *, UINT, const WORD *) {}
 void RenderSetStream(UINT, const void *, UINT) {}
 void RenderDrawStream(D3DPRIMITIVETYPE, UINT, const WORD *) {}
 void RendererPad(XINPUT_GAMEPAD *) {}
+D3DTexture * RenderConverted(const TextureDesc *) { return NULL; }
+
+const char * const g_discFolder = "game", * const g_cacheFolder = "cache";

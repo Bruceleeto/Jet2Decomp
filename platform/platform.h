@@ -12,6 +12,7 @@ void PlatformStart();      // JSRF_START: straight into a mission
 #include "heap/heap.h"
 void PlatformHeapFrame();
 #endif
+extern const char * const g_discFolder, * const g_cacheFolder;   /* where D: and Z: are: the renderer's, as its textures differ */
 struct _XINPUT_GAMEPAD;
 void RendererPad(struct _XINPUT_GAMEPAD * pad);   /* adds what is pressed on the window's keyboard and on a real pad */
 #endif

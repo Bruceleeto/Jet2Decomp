@@ -1,5 +1,5 @@
 /* MUSASHI/Renderer.hpp: what MUSASHI asks of whatever draws. Not of the original, which called Direct3D here.
-MUSASHI keeps the states and hands over vertices; a renderer (platform/null, platform/gl) reads the states when something is
+MUSASHI keeps the states and hands over vertices; a renderer (platform/null, platform/gl, platform/pvr) reads the states when something is
 drawn. Values keep Direct3D's names and numbers (xtl.h), as the game passes them itself. */
 
 #ifndef RENDERER_HPP
@@ -31,6 +31,12 @@ void RenderSetTexture(DWORD stage, D3DTexture * texture);
 D3DTexture * RenderGetTexture(DWORD stage);
 void RenderTextureChanged(D3DTexture * texture);                     // its memory is written; on any thread
 void RenderTextureFreed(D3DTexture * texture);
+
+// A texture that tools/convert.py made for the PowerVR (its description, then its data); NULL from the other renderers, whose
+// files have none
+struct TextureDesc;
+enum { TEXTURE_CONVERTED = 0x200000 };                               // in the description's flags
+D3DTexture * RenderConverted(const TextureDesc * desc);
 
 void RenderSetTransform(DWORD type, const D3DMATRIX * matrix);
 void RenderGetTransform(DWORD type, D3DMATRIX * matrix);

@@ -1,0 +1,66 @@
+/* What the renderers that draw share: the game's states, its vertices processed on the CPU, and passes of one texture each,
+as on the Dreamcast: what the Xbox did with several textures in one is drawn as several passes. A renderer (platform/gl,
+platform/pvr) has DrawBatch and the functions of the frame, the target and the textures. */
+#ifndef DRAW_H
+#define DRAW_H
+#include <xtl.h>
+#include "vertex.h"
+#include "../../src/MUSASHI/Renderer.hpp"
+
+enum { SOURCE_COLOUR, SOURCE_TEXTURE, SOURCE_PRODUCT, SOURCE_DECAL };
+enum { BLEND_DRAW, BLEND_MULTIPLY, BLEND_ADD, BLEND_OVER };
+struct Colour {      // of a vertex: a constant, times one of its colours or not
+	int vertex;      // 0 none, 1 diffuse, 2 specular
+	float factor[3];
+};
+struct Alpha {
+	int vertex;      // as a colour's; 3, 4 and 5 are the diffuse colour's red, green and blue
+	float factor;
+};
+struct Pass {
+	int stage;       // whose texture and coordinates; -1 none
+	int rgb, alpha;  // SOURCE_
+	int blend;       // BLEND_
+	int scale;
+	Colour colour, added;
+	Alpha opacity;
+};
+const Colour WHITE = { 0, { 1, 1, 1 } }, BLACK = { 0, { 0, 0, 0 } }, DIFFUSE = { 1, { 1, 1, 1 } };
+
+struct Batch {
+	const Shaded * vertices;
+	UINT used;               // vertices
+	D3DPRIMITIVETYPE type;
+	UINT count;              // vertices drawn, or indices
+	const WORD * indices;    // or NULL
+	const Pass * passes;
+	size_t passCount;
+	bool transformed;        // on the CPU by the game: 2D, not kept within the viewport
+	bool program;            // by a vertex program
+};
+void DrawBatch(const Batch & batch);
+
+extern D3DTexture * g_bound[4];
+extern UINT g_draws, g_drawn;    // since the last frame, vertices the second
+
+// A vertex's colour and the colour added to it in a pass
+inline void PassColours(const Pass & p, const Shaded & v, bool blended, bool shine, float colour[4], float added[3]) {
+	static const float white[4] = { 1, 1, 1, 1 };
+	const float * sources[3] = { white, v.diffuse, v.specular };
+	for (int k = 0; k < 3; k++) {
+		colour[k] = sources[p.colour.vertex][k] * p.colour.factor[k];
+		added[k] = sources[p.added.vertex][k] * p.added.factor[k];
+		if (shine && p.blend != BLEND_MULTIPLY && p.blend != BLEND_ADD) added[k] += v.specular[k];
+	}
+	colour[3] = (p.opacity.vertex < 3 ? sources[p.opacity.vertex][3] : v.diffuse[p.opacity.vertex - 3]) * p.opacity.factor;
+	if (p.blend != BLEND_DRAW && blended) colour[3] *= v.diffuse[3];
+}
+
+// JSRF_TIMES=1: once a second, frames, the milliseconds of the thread's own processor time in a frame, draws and vertices
+void DrawTimes();
+// JSRF_SHOTS: whether this frame is to be saved, and as what
+bool DrawShot(char name[64]);
+
+void InputStart();   // the window's keyboard, and a pad
+void InputRead();
+#endif

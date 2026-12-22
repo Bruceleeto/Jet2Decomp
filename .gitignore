@@ -4,3 +4,5 @@ build/
 /game/
 /save/
 /cache/
+# what tools/convert.py makes of the game's files
+/pc/

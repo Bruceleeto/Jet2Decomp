@@ -9,9 +9,12 @@
 #   make clean
 # RENDERER=null builds build/jsrf-null, which draws nothing, plays nothing and opens no window
 # SOUND=null builds build/jsrf-silent, which draws but plays nothing: the Dreamcast starts from this one too
+# RENDERER=pvr builds build/jsrf-pvr, which draws through KallistiOS's PVR API on a software PVR (external/gpu_pvr) and
+# reads only the files that tools/convert.py put in pc/
 # HEAP=1 with RENDERER=null builds build/heap/jsrf-null, whose memory is an arena the size of the Dreamcast's
 # (platform/heap/heap.cpp); tools/heap.py says what is in it
 
+.DEFAULT_GOAL := all
 CROSS ?=
 CC    := $(CROSS)gcc
 CXX   := $(CROSS)g++
@@ -39,11 +42,20 @@ SOURCES   := $(GAME) $(MUSASHI) $(CRI)
 OBJS      := $(call obj,$(filter $(SOURCES),$(ORDER)) $(filter-out $(ORDER),$(SOURCES)))
 
 # What stands in for the Xbox: src/XDK is never built. merged.cpp and cri_data.c are the game's own, in GCC's terms.
-PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) platform/sound/$(SOUND).cpp $(if $(HEAP),platform/heap/heap.cpp platform/heap/kos.c)
+PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) $(if $(filter null,$(RENDERER)),,$(wildcard platform/draw/*.cpp)) platform/sound/$(SOUND).cpp $(if $(HEAP),platform/heap/heap.cpp platform/heap/kos.c)
 PLATFORM_O := $(call obj,$(PLATFORM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)
-TARGET     := $(BUILD)/jsrf$(if $(filter null,$(RENDERER)),-null,$(if $(filter null,$(SOUND)),-silent))
-LIBS       := $(if $(filter gl,$(RENDERER)),-lGL) $(if $(filter gl sdl,$(RENDERER) $(SOUND)),-lSDL2) -lm -lpthread
+TARGET     := $(BUILD)/jsrf$(if $(filter-out gl,$(RENDERER)),-$(RENDERER),$(if $(filter null,$(SOUND)),-silent))
+LIBS       := $(if $(filter gl,$(RENDERER)),-lGL) $(if $(filter gl pvr sdl,$(RENDERER) $(SOUND)),-lSDL2) -lm -lpthread
+
+ifeq ($(RENDERER),pvr)
+GPU_PVR_DIR := external/gpu_pvr
+GPU_PVR_OUT := $(BUILD)/external/gpu_pvr
+ARCH_FLAGS  := -m32
+SDL_CFLAGS  := -I/usr/include/SDL2
+Q           := @
+include external/gpu_pvr/gpu_pvr.mk
+endif
 
 # The code was written for VC7: integers wrap, memory is read through other types, null is tested after use, and
 # wchar_t has 16 bits.
@@ -59,11 +71,11 @@ CXXFLAGS = $(FLAGS) -std=gnu++98 -fpermissive
 # Files are read straight into structures, whose packing was /Zp4 in the game and /Zp8 elsewhere.
 $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
-$(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17 $(if $(HEAP),-DHEAP)
+$(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17 $(if $(HEAP),-DHEAP) $(GPU_PVR_CFLAGS)
 $(BUILD)/platform/heap/kos.c.o: PACK := -mno-align-double -mno-ms-bitfields -Iplatform/heap
 
 # Every vertex and every sample goes through these on the CPU.
-$(BUILD)/platform/gl/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 -msse2
+$(BUILD)/platform/draw/%.o $(BUILD)/platform/gl/%.o $(BUILD)/platform/pvr/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 -msse2
 
 .PHONY: all objects sh4 game_objects check report clean
 all: $(TARGET)
@@ -72,9 +84,9 @@ sh4:
 	@$(MAKE) --no-print-directory game_objects CROSS=$(SH4) BUILD=build/sh4 MACHINE=
 game_objects: $(OBJS)
 
-$(TARGET): $(OBJS) $(PLATFORM_O) $(MERGED_O) platform/merged.ld
+$(TARGET): $(OBJS) $(PLATFORM_O) $(MERGED_O) $(GPU_PVR_LIB) platform/merged.ld
 	@echo LD $@
-	@$(CXX) -m32 -no-pie -g -o $@ $(filter %.o %.ld,$^) $(LIBS)
+	@$(CXX) -m32 -no-pie -g -o $@ $(filter %.o %.ld %.a,$^) $(LIBS)
 
 $(BUILD)/%.c.o: %.c
 	@mkdir -p $(@D)

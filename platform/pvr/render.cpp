@@ -1,0 +1,604 @@
+// The renderer for the Dreamcast's PowerVR, through KallistiOS's PVR API alone: on Linux that is external/gpu_pvr, a
+// software PVR.
+//
+// A scene is kept in memory, a list at a time, until its target changes or the frame ends, as the chip takes whole lists
+// and one scene at a time. Opaque polygons go to the opaque or punch-through list, blended ones to the translucent list,
+// drawn in the order they came. The chip's depth is 1/w, larger nearer, and cannot be cleared within a scene: what is
+// drawn after a clear is brought nearer than all before it, by a factor.
+//
+// JSRF_SHOTS="38 42.5": saves the picture at those seconds of the game's clock as shot_<seconds>.bmp, for tests.
+#include <SDL2/SDL.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <algorithm>
+#include <vector>
+#include "../platform.h"
+#include "../draw/draw.h"
+#include "../texture.h"
+#include "texture.h"
+#include "pvr_host.h"
+
+namespace {
+
+enum { WIDTH = 640, HEIGHT = 480, VERTEX_BUFFER = 1536 * 1024 };
+enum { OPAQUE, PUNCH, BLENDED, LISTS };
+enum { PT_ALPHA_REF = 0x011C };   // a register that KallistiOS has no name for
+const pvr_list_t s_lists[LISTS] = { PVR_LIST_OP_POLY, PVR_LIST_PT_POLY, PVR_LIST_TR_POLY };
+
+union Command { pvr_vertex_t vertex; pvr_poly_hdr_t header; };
+struct Scene {
+	std::vector<Command> list[LISTS];
+	pvr_poly_hdr_t header[LISTS];    // the last of each list
+	bool drawn;                      // anything since the last clear
+	float layer;                     // what depths are multiplied by
+	DWORD background;
+};
+
+bool s_started;
+Scene s_scene;
+D3DTexture * s_target;               // NULL: the screen
+D3DVIEWPORT8 & s_viewport = g_vertexState.viewport;
+UINT s_mostBytes, s_dropped;         // of vertices in a frame
+float s_zScale = 1, s_zOffset = -1;  // z/w = scale + offset/w of the last perspective drawn
+
+const float LAYER = 1 << 20;
+
+void NewScene() {
+	for (int i = 0; i < LISTS; i++) {
+		s_scene.list[i].clear();
+		memset(&s_scene.header[i], 0, sizeof s_scene.header[i]);
+	}
+	s_scene.drawn = false;
+	s_scene.layer = 1;
+	s_scene.background = 0;
+}
+
+// The whole strips there is room for
+size_t Fitting(const std::vector<Command> & list, size_t room) {
+	size_t count = room / sizeof(Command);
+	while (count && list[count - 1].vertex.flags != PVR_CMD_VERTEX_EOL) count--;
+	return count * sizeof(Command);
+}
+
+void FinishScene() {
+	UINT bytes = 0;
+	for (const auto & list : s_scene.list) bytes += list.size() * sizeof(Command);
+	s_mostBytes = std::max(s_mostBytes, bytes);
+	DWORD b = s_scene.background;
+	pvr_set_bg_color((b >> 16 & 255) / 255.0f, (b >> 8 & 255) / 255.0f, (b & 255) / 255.0f);
+	pvr_wait_ready();
+	if (s_target) {
+		PvrTexture * t = PvrTargetOf(s_target);
+		if (!t || pvr_scene_begin_rtt(t->memory, t->width, t->height, t->width)) return NewScene();
+	} else {
+		pvr_scene_begin();
+	}
+	UINT room = VERTEX_BUFFER - 4096;
+	for (int i = 0; i < LISTS; i++) {
+		size_t bytes = s_scene.list[i].size() * sizeof(Command);
+		if (bytes > room) s_dropped += bytes - room, bytes = Fitting(s_scene.list[i], room);
+		if (!bytes) continue;
+		pvr_list_begin(s_lists[i]);
+		pvr_prim(s_scene.list[i].data(), bytes);
+		pvr_list_finish();
+		room -= bytes;
+	}
+	pvr_scene_finish();
+	NewScene();
+	if (!s_target) PvrCollect();
+}
+
+// ---- triangles ----
+
+struct Point {
+	float x, y, z, w;    // clip space
+	float u, v;
+	float colour[4], added[3];
+};
+
+Point Between(const Point & a, const Point & b, float t) {
+	Point r;
+	const float * from = &a.x, * to = &b.x;
+	for (size_t i = 0; i < sizeof(Point) / 4; i++) (&r.x)[i] = from[i] + (to[i] - from[i]) * t;
+	return r;
+}
+
+struct Output {
+	std::vector<Command> * list;
+	float middleX, middleY, scaleX, scaleY;    // of the target's texels
+	float layer;
+	bool flat;                                 // the depth is not the vertex's
+	float flatDepth;
+	float limits[4];                           // of the viewport in clip space, when it is not the whole target
+	bool limited;
+};
+
+DWORD Packed(const float * c, float alpha) {
+	auto byte = [](float x) { return (DWORD)(x <= 0 ? 0 : x >= 1 ? 255 : (int)(x * 255 + 0.5f)); };
+	return byte(alpha) << 24 | byte(c[0]) << 16 | byte(c[1]) << 8 | byte(c[2]);
+}
+
+// How far inside each edge of the picture: the near one first
+float Inside(const Output & o, const Point & p, int edge) {
+	switch (edge) {
+	case 0: return p.z + p.w;
+	case 1: return p.w - 1e-4f;
+	case 2: return p.x - o.limits[0] * p.w;
+	case 3: return o.limits[1] * p.w - p.x;
+	case 4: return p.y - o.limits[2] * p.w;
+	default: return o.limits[3] * p.w - p.y;
+	}
+}
+int Outside(const Output & o, const Point & p) {
+	int mask = 0;
+	for (int edge = 0; edge < 6; edge++) if (Inside(o, p, edge) < 0) mask |= 1 << edge;
+	return mask;
+}
+
+void Emit(const Output & o, const Point & p, bool last) {
+	Command c;
+	pvr_vertex_t & v = c.vertex;
+	float over = 1 / p.w;
+	v.flags = last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+	v.x = o.middleX + p.x * over * o.scaleX;
+	v.y = o.middleY - p.y * over * o.scaleY;
+	v.z = o.flat ? o.flatDepth : over * o.layer;
+	v.u = p.u;
+	v.v = p.v;
+	v.argb = Packed(p.colour, p.colour[3]);
+	v.oargb = Packed(p.added, 0);
+	o.list->push_back(c);
+}
+
+void Clipped(const Output & o, const Point * corners, int edges) {
+	Point a[12], b[12];
+	int count = 3;
+	memcpy(a, corners, 3 * sizeof(Point));
+	for (int edge = 0; edge < 6; edge++) {
+		if (!(edges & 1 << edge)) continue;
+		int kept = 0;
+		for (int i = 0; i < count; i++) {
+			const Point & p = a[i], & q = a[(i + 1) % count];
+			float in = Inside(o, p, edge), next = Inside(o, q, edge);
+			if (in >= 0) b[kept++] = p;
+			if ((in >= 0) != (next >= 0)) b[kept++] = Between(p, q, in / (in - next));
+		}
+		count = kept;
+		if (count < 3) return;
+		memcpy(a, b, count * sizeof(Point));
+	}
+	// the polygon as a strip, from both ends: 0 1 n-1 2 n-2 ...
+	Emit(o, a[0], false);
+	int low = 1, high = count - 1;
+	for (bool first = true; low <= high; first = !first) {
+		int i = first ? low++ : high--;
+		Emit(o, a[i], low > high);
+	}
+}
+
+// Every shape as strips; a strip ends where a triangle leaves the picture, or shares no edge with the one before
+struct Strips {
+	const Output & o;
+	const std::vector<Point> & points;
+	const std::vector<int> & outside;
+	int edges;           // those a triangle must be cut at; behind the others it only is not drawn
+	int away;            // the sign of the area of those that face away; 0: both sides are drawn
+	int open;            // vertices of the strip so far
+	int tail[3];         // the last three of them
+	int idle;            // of the last ones, those that only add triangles facing away
+
+	void Close() {
+		if (open) {
+			o.list->resize(o.list->size() - idle);
+			o.list->back().vertex.flags = PVR_CMD_VERTEX_EOL;
+		}
+		open = idle = 0;
+	}
+	// Whether it covers the middle of no pixel, as far things often do
+	bool Tiny(const Point & p, const Point & q, const Point & r) const {
+		float x[3] = { p.x / p.w, q.x / q.w, r.x / r.w }, y[3] = { p.y / p.w, q.y / q.w, r.y / r.w };
+		auto none = [](float * v, float middle, float scale) {
+			float low = middle + std::min(std::min(v[0], v[1]), v[2]) * scale, high = middle + std::max(std::max(v[0], v[1]), v[2]) * scale;
+			return ceilf(low - 0.51f) > floorf(high - 0.49f);
+		};
+		return none(x, o.middleX, o.scaleX) || none(y, o.middleY, o.scaleY);
+	}
+	bool Away(const Point & p, const Point & q, const Point & r) const {
+		return (p.x * (q.y * r.w - r.y * q.w) - p.y * (q.x * r.w - r.x * q.w) + p.w * (q.x * r.y - r.x * q.y)) * away > 0;
+	}
+	void Add(int i) {
+		Emit(o, points[i], false);
+		tail[0] = tail[1], tail[1] = tail[2], tail[2] = i;
+		open++;
+	}
+	// The corner that is left when the triangle goes on from the strip's edge a to b, else -1
+	static int Rest(const int * t, int a, int b) {
+		for (int i = 0; i < 3; i++) if (t[i] == a && t[(i + 1) % 3] == b) return t[(i + 2) % 3];
+		return -1;
+	}
+	// odd: the corners a and b are swapped, to face the same way
+	void Triangle(int a, int b, int c, bool odd) {
+		if (a == b || b == c || a == c) return;
+		if (outside[a] & outside[b] & outside[c]) return;
+		if (odd) std::swap(a, b);
+		int cut = (outside[a] | outside[b] | outside[c]) & edges;
+		bool hidden = away && Away(points[a], points[b], points[c]);
+		if (!hidden && !cut) hidden = Tiny(points[a], points[b], points[c]);
+		if (hidden && (!open || idle == 2)) return Close();
+		if (cut) {
+			Close();
+			if (hidden) return;
+			Point corners[3] = { points[a], points[b], points[c] };
+			return Clipped(o, corners, cut);
+		}
+		int t[3] = { a, b, c };
+		if (open) {
+			int rest = open & 1 ? Rest(t, tail[2], tail[1]) : Rest(t, tail[1], tail[2]);
+			// a lone triangle can still be turned, to end with the edge that is shared
+			for (int turn = 0; turn < 2 && rest < 0 && open == 3 && !idle; turn++) {
+				Command * last = &o.list->back() - 2;
+				std::rotate(last, last + 1, last + 3);
+				std::rotate(tail, tail + 1, tail + 3);
+				rest = Rest(t, tail[2], tail[1]);
+			}
+			if (rest >= 0) {
+				idle = hidden ? idle + 1 : 0;
+				return Add(rest);
+			}
+			Close();
+			if (hidden) return;
+		}
+		Add(a), Add(b), Add(c);
+	}
+};
+
+// ---- states ----
+
+pvr_blend_mode_t Blend(DWORD blend) {
+	switch (blend) {
+	case D3DBLEND_ZERO: return PVR_BLEND_ZERO;
+	case D3DBLEND_ONE: return PVR_BLEND_ONE;
+	// the chip's name is of the other side of the sum: as a source the target's colour, as a target the source's
+	case D3DBLEND_SRCCOLOR: case D3DBLEND_DESTCOLOR: return PVR_BLEND_DESTCOLOR;
+	case D3DBLEND_INVSRCCOLOR: case D3DBLEND_INVDESTCOLOR: return PVR_BLEND_INVDESTCOLOR;
+	case D3DBLEND_SRCALPHA: return PVR_BLEND_SRCALPHA;
+	case D3DBLEND_INVSRCALPHA: return PVR_BLEND_INVSRCALPHA;
+	case D3DBLEND_DESTALPHA: return PVR_BLEND_DESTALPHA;
+	case D3DBLEND_INVDESTALPHA: return PVR_BLEND_INVDESTALPHA;
+	default: return PVR_BLEND_ONE;
+	}
+}
+pvr_depthcmp_mode_t Compare(DWORD function) {
+	switch (function) {   // the other way round, as nearer is larger
+	case D3DCMP_NEVER: return PVR_DEPTHCMP_NEVER;
+	case D3DCMP_LESS: return PVR_DEPTHCMP_GREATER;
+	case D3DCMP_EQUAL: return PVR_DEPTHCMP_EQUAL;
+	case D3DCMP_GREATER: return PVR_DEPTHCMP_LESS;
+	case D3DCMP_NOTEQUAL: return PVR_DEPTHCMP_NOTEQUAL;
+	case D3DCMP_GREATEREQUAL: return PVR_DEPTHCMP_LEQUAL;
+	case D3DCMP_ALWAYS: return PVR_DEPTHCMP_ALWAYS;
+	default: return PVR_DEPTHCMP_GEQUAL;
+	}
+}
+
+UINT TargetWidth() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->width : WIDTH; }
+UINT TargetHeight() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->height : HEIGHT; }
+
+// Whether nothing but its texture makes any of it transparent
+bool Solid(const Batch & batch, const Pass & p) {
+	float colour[4], added[3];
+	for (UINT i = 0; i < batch.used; i++) {
+		PassColours(p, batch.vertices[i], true, false, colour, added);
+		if (colour[3] < 0.99f) return false;
+	}
+	return true;
+}
+
+// shades: a row of a second texture that is only a shade for each angle to the light, taken at the vertices
+void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * shades, int shadeStage) {
+	static std::vector<Point> points;
+	static std::vector<int> outside;
+	const DWORD * rs = g_renderStates;
+	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0, shine = rs[D3DRS_SPECULARENABLE] != 0;
+	bool depth = rs[D3DRS_ZENABLE] != 0, tested = rs[D3DRS_ALPHATESTENABLE] && (rs[D3DRS_ALPHAREF] & 255) > 0;
+	bool fogged = rs[D3DRS_FOGENABLE] != 0;
+	const PvrTexture * texture = p.stage >= 0 ? PvrUse(g_bound[p.stage]) : NULL;
+	bool holes = texture && texture->alpha && p.alpha != SOURCE_COLOUR;
+	// what a blend that keeps nothing behind draws is opaque
+	if (blended && rs[D3DRS_SRCBLEND] == D3DBLEND_ONE && rs[D3DRS_DESTBLEND] == D3DBLEND_ZERO) blended = false;
+	// holes that are there or not, in something else solid: the chip's own list for those, which has the depth right
+	bool usual = rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA && rs[D3DRS_BLENDOP] != 0x800B;
+	if (blended && holes && usual && p.blend == BLEND_DRAW && depth && rs[D3DRS_ZWRITEENABLE] && rs[D3DRS_ALPHATESTENABLE]
+			&& (texture->format & 7 << 27) == PVR_TXRFMT_ARGB1555 && Solid(batch, p)) blended = false, tested = true;
+	int list = p.blend != BLEND_DRAW || blended ? BLENDED : holes && tested ? PUNCH : OPAQUE;
+	// what is drawn over everything after something blended must be blended too, to come after it
+	if (list != BLENDED && !depth && !s_scene.list[BLENDED].empty()) list = BLENDED;
+
+	pvr_poly_cxt_t c;
+	if (texture) pvr_poly_cxt_txr(&c, s_lists[list], texture->format, texture->width, texture->height, texture->memory, PVR_FILTER_BILINEAR);
+	else pvr_poly_cxt_col(&c, s_lists[list]);
+	c.gen.alpha = true;
+	c.gen.specular = true;
+	c.gen.shading = rs[D3DRS_SHADEMODE] != D3DSHADE_FLAT;
+	c.gen.culling = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? PVR_CULLING_SMALL : rs[D3DRS_CULLMODE] == D3DCULL_CW ? PVR_CULLING_CW : PVR_CULLING_CCW;
+	c.depth.comparison = later ? PVR_DEPTHCMP_GEQUAL : depth ? Compare(rs[D3DRS_ZFUNC]) : list == BLENDED ? PVR_DEPTHCMP_GEQUAL : PVR_DEPTHCMP_ALWAYS;
+	// where the test leaves holes in something blended the chip would write their depth too, so it writes none. But without
+	// the test so did the Xbox, and a model needs its own depth more than its holes
+	c.depth.write = depth && rs[D3DRS_ZWRITEENABLE] && !later && !(list == BLENDED && holes && rs[D3DRS_ALPHATESTENABLE] && !batch.program) ? PVR_DEPTHWRITE_ENABLE : PVR_DEPTHWRITE_DISABLE;
+	if (texture) {
+		const DWORD * t = g_stageStates[p.stage];
+		c.txr.env = p.rgb == SOURCE_DECAL ? PVR_TXRENV_DECAL : PVR_TXRENV_MODULATEALPHA;
+		c.txr.alpha = p.alpha == SOURCE_COLOUR && p.rgb != SOURCE_DECAL;   // true: without the texture's
+		c.txr.mipmap = texture->mipmapped;
+		int u = t[D3DTSS_ADDRESSU], v = t[D3DTSS_ADDRESSV];
+		c.txr.uv_clamp = (pvr_uv_clamp_t)((u >= D3DTADDRESS_CLAMP) * PVR_UVCLAMP_U | (v >= D3DTADDRESS_CLAMP) * PVR_UVCLAMP_V);
+		c.txr.uv_flip = (pvr_uv_flip_t)((u == D3DTADDRESS_MIRROR) * PVR_UVFLIP_U | (v == D3DTADDRESS_MIRROR) * PVR_UVFLIP_V);
+		if (t[D3DTSS_MAGFILTER] == D3DTEXF_POINT) c.txr.filter = PVR_FILTER_NEAREST;
+	}
+	c.blend.src = PVR_BLEND_ONE;
+	c.blend.dst = PVR_BLEND_ZERO;
+	switch (p.blend) {
+	case BLEND_DRAW:
+		if (blended) c.blend.src = Blend(rs[D3DRS_SRCBLEND]), c.blend.dst = Blend(rs[D3DRS_DESTBLEND]);
+		// the target less the source: the target by what the source leaves
+		if (blended && rs[D3DRS_BLENDOP] == 0x800B /* reverse subtract */) c.blend.src = PVR_BLEND_ZERO, c.blend.dst = PVR_BLEND_INVDESTCOLOR;
+		else if (list == BLENDED && !blended && holes) c.blend.src = PVR_BLEND_SRCALPHA, c.blend.dst = PVR_BLEND_INVSRCALPHA;
+		break;
+	case BLEND_MULTIPLY: c.blend.src = PVR_BLEND_DESTCOLOR; break;
+	case BLEND_ADD: c.blend.dst = PVR_BLEND_ONE; break;
+	case BLEND_OVER: c.blend.src = PVR_BLEND_SRCALPHA; c.blend.dst = PVR_BLEND_INVSRCALPHA; break;
+	}
+	pvr_poly_hdr_t header;
+	memset(&header, 0, sizeof header);
+	pvr_poly_compile(&header, &c);
+
+	float width = TargetWidth(), height = TargetHeight(), wide = g_vertexState.targetWidth, high = g_vertexState.targetHeight;
+	Output o = { &s_scene.list[list], width / 2, height / 2, width / 2, height / 2, s_scene.layer, !depth, 0, { -1, 1, -1, 1 }, false };
+	// without a depth test it covers what came before, and is covered by what is drawn after the next clear
+	o.flatDepth = list == BLENDED ? s_scene.layer * 64 : s_scene.layer * 1e-6f;
+	if (!batch.transformed && (s_viewport.X || s_viewport.Y || s_viewport.Width < wide || s_viewport.Height < high)) {
+		o.limited = true;
+		o.limits[0] = s_viewport.X * 2 / wide - 1;
+		o.limits[1] = (s_viewport.X + s_viewport.Width) * 2 / wide - 1;
+		o.limits[2] = 1 - (s_viewport.Y + s_viewport.Height) * 2 / high;
+		o.limits[3] = 1 - s_viewport.Y * 2 / high;
+	}
+	float bias = 1 + (int)rs[D3DRS_ZBIAS] * 2e-4f;
+	o.layer *= bias;
+
+	points.resize(batch.used);
+	outside.resize(batch.used);
+	float fogColour[3];
+	for (int k = 0; k < 3; k++)
+		fogColour[k] = p.blend == BLEND_MULTIPLY ? 1 : p.blend == BLEND_ADD ? 0 : (rs[D3DRS_FOGCOLOR] >> (16 - 8 * k) & 255) / 255.0f;
+	float us = 1, vs = 1;
+	if (texture && texture->linear) us = 1.0f / texture->texelsWide, vs = 1.0f / texture->texelsHigh;
+	for (UINT i = 0; i < batch.used; i++) {
+		const Shaded & v = batch.vertices[i];
+		Point & to = points[i];
+		to.x = v.position[0], to.y = v.position[1], to.z = v.position[2], to.w = v.position[3];
+		PassColours(p, v, blended, shine, to.colour, to.added);
+		if (texture && p.rgb == SOURCE_TEXTURE) to.colour[0] = to.colour[1] = to.colour[2] = 1;
+		if (texture && p.alpha == SOURCE_TEXTURE) to.colour[3] = 1;
+		if (!holes && list != BLENDED) to.colour[3] = 1;
+		if (shades) {
+			float u = v.uv[shadeStage][0];
+			float at = std::min(std::max((u - floorf(u)) * 256 - 0.5f, 0.0f), 255.0f);
+			int low = std::min((int)at, 254);
+			for (int k = 0, shift = 16; k < 3; k++, shift -= 8) {
+				int a = shades[low] >> shift & 255, b = shades[low + 1] >> shift & 255;
+				to.colour[k] *= (a + (b - a) * (at - low)) / 255;
+			}
+		}
+		for (int k = 0; k < 3; k++) {
+			to.colour[k] *= p.scale;
+			// the fog by the colours alone: each draw may have its own
+			if (fogged) to.colour[k] *= v.fog, to.added[k] = to.added[k] * v.fog + fogColour[k] * (1 - v.fog);
+		}
+		if (p.stage >= 0) {
+			const float * uv = v.uv[p.stage];
+			float q = batch.program || uv[3] == 0 ? 1 : uv[3];
+			to.u = uv[0] / q * us, to.v = uv[1] / q * vs;
+		} else {
+			to.u = to.v = 0;
+		}
+	}
+	// with no perspective, or 2D placed by the game, the depth that the last perspective has there
+	float first = points[0].w;
+	bool level = true;
+	for (const Point & q : points) level &= q.w == first;
+	if ((level || batch.transformed) && depth) {
+		for (Point & q : points) {
+			float z = q.z / q.w, over = (z - s_zScale) / s_zOffset;
+			float w = 1 / std::min(std::max(over, 1e-6f), 100.0f);
+			q.x *= w / q.w, q.y *= w / q.w, q.z = -w + 2 * w * (z > -1.0001f), q.w = w;
+		}
+	} else if (!level && !batch.transformed) {
+		const Point * low = &points[0], * far = low;
+		for (const Point & q : points) {
+			if (q.w < low->w) low = &q;
+			if (q.w > far->w) far = &q;
+		}
+		if (low->w > 0.01f && far->w > low->w * 1.5f) {
+			float a = 1 / low->w, b = 1 / far->w, za = low->z * a, zb = far->z * b;
+			s_zOffset = (za - zb) / (a - b);
+			s_zScale = za - s_zOffset * a;
+			if (!(s_zOffset < 0)) s_zOffset = -1, s_zScale = 1;
+		}
+	}
+	for (UINT i = 0; i < batch.used; i++) outside[i] = Outside(o, points[i]);
+
+	if (memcmp(&header, &s_scene.header[list], sizeof header)) {
+		// one that nothing was drawn with is not needed
+		if (!o.list->empty() && (o.list->back().header.cmd & 0xE0000000) == 0x80000000) o.list->pop_back();
+		Command h;
+		h.header = header;
+		o.list->push_back(h);
+		s_scene.header[list] = header;
+	}
+
+	int away = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? 0 : rs[D3DRS_CULLMODE] == D3DCULL_CW ? -1 : 1;
+	Strips strips = { o, points, outside, o.limited ? 0x3F : 3, away, 0, { -1, -1, -1 }, 0 };
+	const WORD * in = batch.indices;
+	auto at = [&](UINT i) { return (int)(in ? in[i] : i); };
+	UINT n = batch.count;
+	switch (batch.type) {
+	case D3DPT_TRIANGLELIST: for (UINT i = 0; i + 2 < n; i += 3) strips.Triangle(at(i), at(i + 1), at(i + 2), false); break;
+	case D3DPT_TRIANGLESTRIP: for (UINT i = 0; i + 2 < n; i++) strips.Triangle(at(i), at(i + 1), at(i + 2), i & 1); break;
+	case D3DPT_TRIANGLEFAN: case D3DPT_POLYGON: for (UINT i = 1; i + 1 < n; i++) strips.Triangle(at(0), at(i), at(i + 1), false); break;
+	case D3DPT_QUADLIST: for (UINT i = 0; i + 3 < n; i += 4) {
+		strips.Triangle(at(i), at(i + 1), at(i + 3), false);
+		strips.Triangle(at(i + 1), at(i + 3), at(i + 2), true);
+	} break;
+	case D3DPT_QUADSTRIP: for (UINT i = 0; i + 3 < n; i += 2) {
+		strips.Triangle(at(i), at(i + 1), at(i + 2), false);
+		strips.Triangle(at(i + 1), at(i + 2), at(i + 3), true);
+	} break;
+	default: break;   // lines
+	}
+	strips.Close();
+	if (depth) s_scene.drawn = true;
+}
+
+void Shot() {
+	char name[64];
+	if (!DrawShot(name)) return;
+	std::vector<uint8_t> rows(WIDTH * HEIGHT * 3);
+	pvr_host_read_front(rows.data(), WIDTH * 3);
+	SDL_Surface * picture = SDL_CreateRGBSurfaceFrom(rows.data(), WIDTH, HEIGHT, 24, WIDTH * 3, 0xFF, 0xFF00, 0xFF0000, 0);
+	SDL_SaveBMP(picture, name);
+	SDL_FreeSurface(picture);
+}
+
+// JSRF_TIMES=1: with the common ones, the most a frame gave the chip, and the video memory left
+void PvrTimes() {
+	static const bool times = getenv("JSRF_TIMES") != NULL;
+	static Uint32 since;
+	if (!times || SDL_GetTicks() - since < 1000) return;
+	since = SDL_GetTicks();
+	PlatformLog("pvr: %u KB of vertices at most, %u KB did not fit, textures %s\n", s_mostBytes / 1024, s_dropped / 1024, PvrMemory());
+	s_mostBytes = s_dropped = 0;
+}
+
+// The row of a texture of 256 that all of a batch lies on, or -1
+int Row(const Batch & batch, int stage) {
+	float v = batch.vertices[0].uv[stage][1];
+	for (UINT i = 1; i < batch.used; i++) if (fabsf(batch.vertices[i].uv[stage][1] - v) > 1 / 512.0f) return -1;
+	return std::min(std::max((int)(v * 256), 0), 255);
+}
+
+}  // namespace
+
+void DrawBatch(const Batch & batch) {
+	if (!s_started) return;
+	const DWORD * rs = g_renderStates;
+	// what only marks the stencil is drawn as if it did not
+	if ((rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101)) return;   // shadows: not yet
+	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0;
+	for (size_t n = 0; n < batch.passCount; n++) {
+		const Pass & p = batch.passes[n];
+		if (p.stage < 0 && p.blend == BLEND_MULTIPLY) continue;
+		if (n && blended && p.blend == BLEND_MULTIPLY) continue;   // it would darken what is behind
+		// scenery's cel shading; that of what moves needs its hard edge, which the vertices are too few for
+		const DWORD * shades = NULL;
+		int stage = 0;
+		if (!n && batch.passCount == 2 && batch.passes[1].blend == BLEND_MULTIPLY && !batch.program && batch.passes[1].stage >= 0) {
+			stage = batch.passes[1].stage;
+			int row = Row(batch, stage);
+			if (row >= 0) shades = PvrShades(g_bound[stage]);
+			if (shades) shades += row * 256;
+		}
+		DrawPass(batch, p, n && p.blend != BLEND_DRAW, shades, stage);
+		if (shades) break;
+	}
+}
+
+void RenderStart(UINT width, UINT height) {
+	if (s_started) return;
+	if (pvr_host_open("JSRF", 2)) _exit(1);
+	pvr_init_params_t params = { { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16 }, VERTEX_BUFFER, 0, 0, 1, 3, 0 };
+	if (pvr_init(&params)) _exit(1);
+	pvr_set_zclip(0);
+	PVR_SET(PT_ALPHA_REF, 0x80);
+	InputStart();
+	PvrStart();
+	s_started = true;
+	g_vertexState.targetWidth = width;
+	g_vertexState.targetHeight = height;
+	s_viewport = { 0, 0, width, height, 0, 1 };
+	NewScene();
+}
+
+void RenderSwap(DWORD flags) {
+	if (flags != 2) DrawTimes(), PvrTimes();
+	if (flags != 4) {
+		D3DTexture * target = s_target;
+		if (target) RenderSetTarget(NULL);
+		FinishScene();
+		Shot();
+		InputRead();
+		if (target) RenderSetTarget(target);
+	}
+	if (flags != 2) PlatformEndFrame();
+}
+
+void RenderClear(DWORD flags, D3DCOLOR colour, float, DWORD) {
+	bool empty = true;
+	for (const auto & list : s_scene.list) empty &= list.empty();
+	if (flags & 0xF0) {
+		if (empty) {
+			s_scene.background = colour;
+		} else {
+			// a square over the picture so far
+			DWORD states[D3DRS_MAX];
+			memcpy(states, g_renderStates, sizeof states);
+			g_renderStates[D3DRS_ZENABLE] = g_renderStates[D3DRS_ALPHABLENDENABLE] = g_renderStates[D3DRS_ALPHATESTENABLE] = 0;
+			g_renderStates[D3DRS_FOGENABLE] = g_renderStates[D3DRS_SPECULARENABLE] = g_renderStates[D3DRS_STENCILENABLE] = 0;
+			g_renderStates[D3DRS_CULLMODE] = D3DCULL_NONE;
+			g_renderStates[D3DRS_COLORWRITEENABLE] = 0x01010101;
+			Shaded corners[4] = {};
+			for (int i = 0; i < 4; i++) {
+				float x = i & 1 ? s_viewport.X + s_viewport.Width : s_viewport.X, y = i & 2 ? s_viewport.Y + s_viewport.Height : s_viewport.Y;
+				corners[i].position[0] = x * 2 / g_vertexState.targetWidth - 1;
+				corners[i].position[1] = 1 - y * 2 / g_vertexState.targetHeight;
+				corners[i].position[3] = 1;
+				for (int k = 0; k < 3; k++) corners[i].diffuse[k] = (colour >> (16 - 8 * k) & 255) / 255.0f;
+				corners[i].diffuse[3] = 1;
+				corners[i].fog = 1;
+			}
+			Pass pass = { -1, SOURCE_COLOUR, SOURCE_COLOUR, BLEND_DRAW, 1, { 1, { 1, 1, 1 } }, {}, { 1, 1 } };
+			Batch batch = { corners, 4, D3DPT_TRIANGLESTRIP, 4, NULL, &pass, 1, true, true };
+			DrawBatch(batch);
+			memcpy(g_renderStates, states, sizeof states);
+		}
+	}
+	if (flags & 1 && s_scene.drawn) {
+		if (s_scene.layer < 1e30f) s_scene.layer *= LAYER;
+		s_scene.drawn = false;
+	}
+}
+
+void RenderSetTarget(D3DTexture * texture) {
+	if (texture != s_target) {
+		// the chip draws one picture at a time: a texture's is drawn whole, and the screen's waits
+		static Scene screen;
+		if (s_target) FinishScene();
+		else std::swap(screen, s_scene), NewScene();
+		s_target = texture;
+		if (!s_target) std::swap(screen, s_scene);
+	}
+	UINT width = WIDTH, height = HEIGHT;
+	if (texture) {
+		Layout layout(texture);
+		width = layout.width, height = layout.height;
+		PvrMakeTarget(texture);
+	}
+	g_vertexState.targetWidth = width;
+	g_vertexState.targetHeight = height;
+	s_viewport = { 0, 0, width, height, 0, 1 };
+}
+void RenderSetViewport(const D3DVIEWPORT8 * viewport) { s_viewport = *viewport; }
+
+const char * const g_discFolder = "pc", * const g_cacheFolder = "pc";

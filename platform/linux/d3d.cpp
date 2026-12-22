@@ -183,6 +183,12 @@ HRESULT WINAPI D3DDevice_CreateTexture(UINT width, UINT height, UINT levels, DWO
 	*out = (D3DTexture *)(D3DPixelContainer *)NewTexture(COMMON_TEXTURE, width, height, 1, levels, format);
 	return S_OK;
 }
+// One whose texels are the renderer's
+D3DTexture * PlatformEmptyTexture(UINT width, UINT height) {
+	Resource * r = New(COMMON_TEXTURE);
+	Encode(r, width, height, 1, 1, D3DFMT_A8R8G8B8, 0);
+	return (D3DTexture *)(D3DPixelContainer *)r;
+}
 HRESULT WINAPI D3DDevice_CreateVolumeTexture(UINT width, UINT height, UINT depth, UINT levels, DWORD, D3DFORMAT format, D3DPOOL, D3DVolumeTexture ** out) {
 	*out = (D3DVolumeTexture *)(D3DPixelContainer *)NewTexture(COMMON_TEXTURE, width, height, depth, levels, format);
 	return S_OK;

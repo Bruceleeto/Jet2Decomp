@@ -145,7 +145,8 @@ void * ThreadMain(void * data) {
 
 // ---- paths ----
 // D: is the disc's files (JSRF_DATA, else ./game), U: and T: the saves (JSRF_SAVE, else ./save), Z: the game's cache
-// of the disc on the hard disk (JSRF_CACHE, else ./cache). Names match whatever their case, as on the Xbox.
+// of the disc on the hard disk (JSRF_CACHE, else ./cache). With the PowerVR's renderer both are ./pc, what tools/convert.py
+// made of them, as on the Dreamcast. Names match whatever their case, as on the Xbox.
 
 std::string Folder(const char * variable, const char * otherwise) {
 	const char * value = getenv(variable);
@@ -171,8 +172,8 @@ std::string InFolder(const std::string & folder, const std::string & name) {
 std::string Native(const char * name) {
 	std::string path;
 	if (name[0] && name[1] == ':') {
-		static const std::string disc = Folder("JSRF_DATA", "game"), save = Folder("JSRF_SAVE", "save"),
-		                         cache = Folder("JSRF_CACHE", "cache");
+		static const std::string disc = Folder("JSRF_DATA", g_discFolder), save = Folder("JSRF_SAVE", "save"),
+		                         cache = Folder("JSRF_CACHE", g_cacheFolder);
 		switch (toupper(name[0])) {
 		case 'D': path = disc; break;
 		case 'T': case 'U': path = save; mkdir(save.c_str(), 0755); break;
