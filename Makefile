@@ -7,7 +7,8 @@
 #   make -j8 sh4      compile the game with the Dreamcast's compiler into build/sh4, without linking
 #   make report       the errors of the last run, counted by message
 #   make clean
-# RENDERER=null builds build/jsrf-null, which draws nothing and opens no window
+# RENDERER=null builds build/jsrf-null, which draws nothing, plays nothing and opens no window
+# SOUND=null builds build/jsrf-silent, which draws but plays nothing: the Dreamcast starts from this one too
 
 CROSS ?=
 CC    := $(CROSS)gcc
@@ -17,6 +18,7 @@ OPT   ?= -O1
 MACHINE ?= -m32 -march=pentium3 -mfpmath=sse -mms-bitfields -malign-double
 SH4   ?= /opt/toolchains/dc/sh-elf/bin/sh-elf-
 RENDERER ?= gl
+SOUND ?= $(if $(filter null,$(RENDERER)),null,sdl)
 
 # fold* and unwind_* only reproduce the original link (docs/layout.md); aliases and assembly are not GCC's.
 sources = $(shell find $(1) -type f \( -name '*.c' -o -name '*.cpp' \) ! -name 'fold*' ! -name 'unwind_*' | sort)
@@ -35,11 +37,11 @@ SOURCES   := $(GAME) $(MUSASHI) $(CRI)
 OBJS      := $(call obj,$(filter $(SOURCES),$(ORDER)) $(filter-out $(ORDER),$(SOURCES)))
 
 # What stands in for the Xbox: src/XDK is never built. merged.cpp and cri_data.c are the game's own, in GCC's terms.
-PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) platform/sound/null.cpp
+PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) platform/sound/$(SOUND).cpp
 PLATFORM_O := $(call obj,$(PLATFORM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)
-TARGET     := $(BUILD)/jsrf$(if $(filter null,$(RENDERER)),-null)
-LIBS       := $(if $(filter gl,$(RENDERER)),-lSDL2 -lGL) -lm -lpthread
+TARGET     := $(BUILD)/jsrf$(if $(filter null,$(RENDERER)),-null,$(if $(filter null,$(SOUND)),-silent))
+LIBS       := $(if $(filter gl,$(RENDERER)),-lGL) $(if $(filter gl sdl,$(RENDERER) $(SOUND)),-lSDL2) -lm -lpthread
 
 # The code was written for VC7: integers wrap, memory is read through other types, null is tested after use, and
 # wchar_t has 16 bits.
@@ -56,8 +58,8 @@ $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
 $(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17
 
-# Every vertex goes through these on the CPU.
-$(BUILD)/platform/gl/%.o: OPT := -O3 -msse2
+# Every vertex and every sample goes through these on the CPU.
+$(BUILD)/platform/gl/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 -msse2
 
 .PHONY: all objects sh4 game_objects check report clean
 all: $(TARGET)
