@@ -152,7 +152,10 @@ Texture & Use(D3DTexture * t, bool asTarget = false) {
 	glBindTexture(GL_TEXTURE_2D, texture.name);
 	if (asTarget) {
 		texture.levels = 1;
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, layout.width, layout.height, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+		// without alpha in the format, what the scene leaves there must not be read back
+		DWORD f = layout.format;
+		bool opaque = f == 0x03 || f == 0x05 || f == 0x07 || f == 0x11 || f == 0x1C || f == 0x1E;
+		glTexImage2D(GL_TEXTURE_2D, 0, opaque ? GL_RGB8 : GL_RGBA8, layout.width, layout.height, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
 	} else {
 		Upload(t, texture);
 	}
