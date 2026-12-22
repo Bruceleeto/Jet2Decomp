@@ -1065,7 +1065,7 @@ void CActSequence::nop() {
 // Status: matching
 // CActSequence::`scalar_deleting_destructor', generated with the vtable.
 
-// For JSRF_START (platform/linux/start.cpp): the step the sequence is at, and the save data as PrepareTitle leaves it
+// For JSRF_START (platform/xbox/start.cpp): the step the sequence is at, and the save data as PrepareTitle leaves it
 extern "C" int * SequenceStep(CActBase * sequence) {
 	return (int *)&((CActSequence *)sequence)->m_NextMethod;
 }

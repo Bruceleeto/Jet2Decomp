@@ -7,18 +7,20 @@
 // drawn after a clear is brought nearer than all before it, by a factor.
 //
 // JSRF_SHOTS="38 42.5": saves the picture at those seconds of the game's clock as shot_<seconds>.bmp, for tests.
-#include <SDL2/SDL.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __DREAMCAST__
+#include <malloc.h>
+#endif
 #include <algorithm>
 #include <vector>
 #include "../platform.h"
 #include "../draw/draw.h"
 #include "../texture.h"
 #include "texture.h"
-#include "pvr_host.h"
+#include "window.h"
 
 namespace {
 
@@ -28,8 +30,34 @@ enum { PT_ALPHA_REF = 0x011C };   // a register that KallistiOS has no name for
 const pvr_list_t s_lists[LISTS] = { PVR_LIST_OP_POLY, PVR_LIST_PT_POLY, PVR_LIST_TR_POLY };
 
 union Command { pvr_vertex_t vertex; pvr_poly_hdr_t header; };
+// Commands in blocks, which are kept for the next frame: a vector would need three times its size while it grows
+class CommandList {
+	enum { BLOCK = 1024 };
+	std::vector<Command *> blocks;
+	size_t count = 0;
+public:
+	size_t size() const { return count; }
+	bool empty() const { return !count; }
+	Command & operator[](size_t i) { return blocks[i / BLOCK][i % BLOCK]; }
+	Command & back() { return (*this)[count - 1]; }
+	void push_back(const Command & c) {
+		if (count == blocks.size() * BLOCK) {
+			void * memory;
+			if (posix_memalign(&memory, 32, BLOCK * sizeof(Command))) return;
+			blocks.push_back((Command *)memory);
+		}
+		(*this)[count++] = c;
+	}
+	void pop_back() { count--; }
+	void resize(size_t less) { count = less; }
+	void clear() { count = 0; }
+	void swap(CommandList & other) { blocks.swap(other.blocks), std::swap(count, other.count); }
+	void Submit(size_t commands) {
+		for (size_t i = 0; i < commands; i += BLOCK) pvr_prim(blocks[i / BLOCK], std::min(commands - i, (size_t)BLOCK) * sizeof(Command));
+	}
+};
 struct Scene {
-	std::vector<Command> list[LISTS];
+	CommandList list[LISTS];
 	pvr_poly_hdr_t header[LISTS];    // the last of each list
 	bool drawn;                      // anything since the last clear
 	float layer;                     // what depths are multiplied by
@@ -56,7 +84,7 @@ void NewScene() {
 }
 
 // The whole strips there is room for
-size_t Fitting(const std::vector<Command> & list, size_t room) {
+size_t Fitting(CommandList & list, size_t room) {
 	size_t count = room / sizeof(Command);
 	while (count && list[count - 1].vertex.flags != PVR_CMD_VERTEX_EOL) count--;
 	return count * sizeof(Command);
@@ -81,7 +109,7 @@ void FinishScene() {
 		if (bytes > room) s_dropped += bytes - room, bytes = Fitting(s_scene.list[i], room);
 		if (!bytes) continue;
 		pvr_list_begin(s_lists[i]);
-		pvr_prim(s_scene.list[i].data(), bytes);
+		s_scene.list[i].Submit(bytes / sizeof(Command));
 		pvr_list_finish();
 		room -= bytes;
 	}
@@ -106,7 +134,7 @@ Point Between(const Point & a, const Point & b, float t) {
 }
 
 struct Output {
-	std::vector<Command> * list;
+	CommandList * list;
 	float middleX, middleY, scaleX, scaleY;    // of the target's texels
 	float layer;
 	bool flat;                                 // the depth is not the vertex's
@@ -238,8 +266,9 @@ struct Strips {
 			int rest = open & 1 ? Rest(t, tail[2], tail[1]) : Rest(t, tail[1], tail[2]);
 			// a lone triangle can still be turned, to end with the edge that is shared
 			for (int turn = 0; turn < 2 && rest < 0 && open == 3 && !idle; turn++) {
-				Command * last = &o.list->back() - 2;
-				std::rotate(last, last + 1, last + 3);
+				size_t last = o.list->size() - 3;
+				std::swap((*o.list)[last], (*o.list)[last + 1]);
+				std::swap((*o.list)[last + 1], (*o.list)[last + 2]);
 				std::rotate(tail, tail + 1, tail + 3);
 				rest = Rest(t, tail[2], tail[1]);
 			}
@@ -471,21 +500,21 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 void Shot() {
 	char name[64];
 	if (!DrawShot(name)) return;
-	std::vector<uint8_t> rows(WIDTH * HEIGHT * 3);
-	pvr_host_read_front(rows.data(), WIDTH * 3);
-	SDL_Surface * picture = SDL_CreateRGBSurfaceFrom(rows.data(), WIDTH, HEIGHT, 24, WIDTH * 3, 0xFF, 0xFF00, 0xFF0000, 0);
-	SDL_SaveBMP(picture, name);
-	SDL_FreeSurface(picture);
+	WindowShot(name);
 }
 
 // JSRF_TIMES=1: with the common ones, the most a frame gave the chip, and the video memory left
 void PvrTimes() {
 	static const bool times = getenv("JSRF_TIMES") != NULL;
-	static Uint32 since;
-	if (!times || SDL_GetTicks() - since < 1000) return;
-	since = SDL_GetTicks();
+	static double since;
+	if (!times || PlatformSeconds() - since < PlatformSpeed()) return;
+	since = PlatformSeconds();
 	PlatformLog("pvr: %u KB of vertices at most, %u KB did not fit, textures %s\n", s_mostBytes / 1024, s_dropped / 1024, PvrMemory());
 	s_mostBytes = s_dropped = 0;
+#ifdef __DREAMCAST__
+	struct mallinfo memory = mallinfo();
+	PlatformLog("memory: %u KB in use, %u KB free in %u KB taken\n", memory.uordblks / 1024, memory.fordblks / 1024, memory.arena / 1024);
+#endif
 }
 
 // Whether all of a batch lies on one row of a texture of 256
@@ -521,7 +550,7 @@ void DrawBatch(const Batch & batch) {
 
 void RenderStart(UINT width, UINT height) {
 	if (s_started) return;
-	if (pvr_host_open("JSRF", 2)) _exit(1);
+	if (!WindowOpen()) _exit(1);
 	pvr_init_params_t params = { { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16 }, VERTEX_BUFFER, 0, 0, 1, 3, 0 };
 	if (pvr_init(&params)) _exit(1);
 	pvr_set_zclip(0);
@@ -605,5 +634,5 @@ void RenderSetTarget(D3DTexture * texture) {
 }
 void RenderSetViewport(const D3DVIEWPORT8 * viewport) { s_viewport = *viewport; }
 
-const bool g_packVertices = true;
+const bool g_packVertices = true, g_targetsInMemory = false;
 const char * const g_discFolder = "pc", * const g_cacheFolder = "pc";

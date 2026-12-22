@@ -1,4 +1,4 @@
-// The console around the game, on Linux: pads, memory units, saves, the dashboard's settings.
+// The console around the game: pads, memory units, saves, the dashboard's settings.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>

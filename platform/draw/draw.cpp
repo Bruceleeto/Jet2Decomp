@@ -357,32 +357,33 @@ void RenderDraw(D3DPRIMITIVETYPE type, UINT count, const void * vertices, UINT s
 void RenderSetStream(UINT stream, const void * vertices, UINT stride) { s_streams[stream & 3] = { (const BYTE *)vertices, stride }; }
 void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices) { Draw(type, count, s_streams, indices); }
 
-void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT count, const void * indices, UINT first) {
-	static std::vector<WORD> seen;
-	D3DMATRIX clip;
-	bool fixed = !(s_vertexShader & 1);      // a program may move them anywhere
-	if (fixed) ClipMatrix(&clip);
-	if (seen.size() < count * 2 + 8) seen.resize(count * 2 + 8);
-	count = UnpackInView(indices, first, count, s_streams[0].data, fixed ? &clip : NULL, seen.data());
-	if (!count) return;
-	// only the vertices that they use
-	static std::vector<WORD> place(0x10000);
+// A piece at a time, for less memory: a vertex takes nine times as much on its way as in its mesh
+void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, UINT first) {
+	enum { PIECE = 3072 };               // indices: even, for strips, and of whole triangles
+	static WORD seen[PIECE * 2 + 8], order[PIECE * 2 + 8];
 	static std::vector<BYTE> whole;
 	const void * packed = s_streams[0].data;
-	UINT size = RenderUnpack(packed, 0, 0, NULL), low = 0xFFFF, high = 0, used = 0;
-	for (UINT i = 0; i < count; i++) low = std::min(low, (UINT)seen[i]), high = std::max(high, (UINT)seen[i]);
-	std::fill(place.begin() + low, place.begin() + high + 1, 0);
-	for (UINT i = 0; i < count; i++) place[seen[i]] = 1;
-	if (whole.size() < (high - low + 1) * size) whole.resize((high - low + 1) * size);
-	for (UINT v = low; v <= high;) {
-		UINT from = v;
-		while (v <= high && place[v]) place[v] = used + v - from, v++;
-		if (v > from) RenderUnpack(packed, from, v - from, &whole[used * size]), used += v - from;
-		else v++;
+	D3DMATRIX clip;
+	bool fixed = !(s_vertexShader & 1);  // a program may move them anywhere
+	if (fixed) ClipMatrix(&clip);
+	UINT size = RenderUnpack(packed, 0, 0, NULL), rest = type == D3DPT_TRIANGLESTRIP ? 2 : 0;   // the next piece begins with the last two
+	for (UINT at = 0; at + rest < total; at += PIECE) {
+		UINT count = UnpackInView(indices, first + at, std::min(total - at, PIECE + rest), packed, fixed ? &clip : NULL, seen);
+		if (!count) continue;
+		// only the vertices that they use, in their own order
+		std::copy(seen, seen + count, order);
+		std::sort(order, order + count);
+		UINT used = std::unique(order, order + count) - order;
+		if (whole.size() < used * size) whole.resize(used * size);
+		for (UINT v = 0; v < used;) {
+			UINT from = v++;
+			while (v < used && order[v] == order[from] + (v - from)) v++;
+			RenderUnpack(packed, order[from], v - from, &whole[from * size]);
+		}
+		for (UINT i = 0; i < count; i++) seen[i] = std::lower_bound(order, order + used, seen[i]) - order;
+		VertexStream streams[4] = { { whole.data(), size } };
+		Draw(type, count, streams, seen);
 	}
-	for (UINT i = 0; i < count; i++) seen[i] = place[seen[i]];
-	VertexStream streams[4] = { { whole.data(), size } };
-	Draw(type, count, streams, seen.data());
 }
 
 void DrawTimes() {

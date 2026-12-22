@@ -46,4 +46,5 @@ void RenderPack(const void *, UINT, DWORD, void *) {}
 UINT RenderUnpack(const void *, UINT, UINT, void *) { return 0; }
 D3DTexture * RenderConverted(const TextureDesc *) { return NULL; }
 
+const bool g_targetsInMemory = false;
 const char * const g_discFolder = "game", * const g_cacheFolder = "cache";

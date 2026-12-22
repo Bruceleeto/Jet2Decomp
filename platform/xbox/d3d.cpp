@@ -58,12 +58,23 @@ Resource * New(DWORD type) {
 	r->Common = 1 | type | COMMON_CREATED;
 	return r;
 }
-Resource * NewTexture(DWORD type, UINT width, UINT height, UINT depth, UINT levels, DWORD format) {
-	Resource * r = New(type);
-	Encode(r, width, height, depth, levels, format, 0);
+void Remember(Resource * r) {
 	r->memory = Contiguous(Layout(r).Bytes(), 0);
 	r->Data = (DWORD)r->memory;
+}
+// target: something is drawn on it, which a renderer may keep elsewhere: it has memory once it is locked
+Resource * NewTexture(DWORD type, UINT width, UINT height, UINT depth, UINT levels, DWORD format, bool target = false) {
+	Resource * r = New(type);
+	Encode(r, width, height, depth, levels, format, 0);
+	if (!target || g_targetsInMemory) Remember(r);
 	return r;
+}
+void Reach(D3DPixelContainer * t) {
+	if (t->Data || !(t->Common & COMMON_CREATED)) return;
+	Resource * r = (Resource *)t, * parent = (Resource *)r->parent;
+	if (!parent) return Remember(r);
+	if (!parent->Data) Remember(parent);
+	r->Data = parent->Data;                    // targets have one level
 }
 Resource * NewBuffer(DWORD type, UINT bytes) {
 	Resource * r = New(type);
@@ -87,6 +98,7 @@ void Describe(const D3DPixelContainer * t, UINT level, D3DSURFACE_DESC * desc) {
 	desc->Height = layout.Height(level);
 }
 void LockLevel(D3DPixelContainer * t, UINT level, D3DLOCKED_RECT * locked, const RECT * rect) {
+	Reach(t);
 	Layout layout(t);
 	locked->Pitch = layout.Pitch(level);
 	BYTE * bits = (BYTE *)t->Data + layout.Offset(level);
@@ -140,8 +152,8 @@ DWORD Now() {
 void Targets(const D3DPRESENT_PARAMETERS * pp) {
 	if (s_back) D3DResource_Release(s_back);
 	if (s_depth) D3DResource_Release(s_depth);
-	s_back = NewTexture(COMMON_SURFACE, pp->BackBufferWidth, pp->BackBufferHeight, 1, 1, pp->BackBufferFormat);
-	s_depth = NewTexture(COMMON_SURFACE, pp->BackBufferWidth, pp->BackBufferHeight, 1, 1, pp->AutoDepthStencilFormat);
+	s_back = NewTexture(COMMON_SURFACE, pp->BackBufferWidth, pp->BackBufferHeight, 1, 1, pp->BackBufferFormat, true);
+	s_depth = NewTexture(COMMON_SURFACE, pp->BackBufferWidth, pp->BackBufferHeight, 1, 1, pp->AutoDepthStencilFormat, true);
 }
 
 }  // namespace
@@ -179,8 +191,8 @@ void WINAPI D3DResource_Register(D3DResource * r, void * base) { r->Data += (DWO
 void * WINAPI D3D_AllocContiguousMemory(SIZE_T bytes, DWORD alignment) { return Contiguous(bytes, alignment); }
 void WINAPI D3D_FreeContiguousMemory(void * memory) { free(memory); }
 
-HRESULT WINAPI D3DDevice_CreateTexture(UINT width, UINT height, UINT levels, DWORD, D3DFORMAT format, D3DPOOL, D3DTexture ** out) {
-	*out = (D3DTexture *)(D3DPixelContainer *)NewTexture(COMMON_TEXTURE, width, height, 1, levels, format);
+HRESULT WINAPI D3DDevice_CreateTexture(UINT width, UINT height, UINT levels, DWORD usage, D3DFORMAT format, D3DPOOL, D3DTexture ** out) {
+	*out = (D3DTexture *)(D3DPixelContainer *)NewTexture(COMMON_TEXTURE, width, height, 1, levels, format, usage & D3DUSAGE_RENDERTARGET);
 	return S_OK;
 }
 // One whose texels are the renderer's
@@ -194,7 +206,7 @@ HRESULT WINAPI D3DDevice_CreateVolumeTexture(UINT width, UINT height, UINT depth
 	return S_OK;
 }
 HRESULT WINAPI D3DDevice_CreateImageSurface(UINT width, UINT height, D3DFORMAT format, D3DSurface ** out) {
-	*out = NewTexture(COMMON_SURFACE, width, height, 1, 1, format);
+	*out = NewTexture(COMMON_SURFACE, width, height, 1, 1, format, true);   // the game's are depths of its targets
 	return S_OK;
 }
 HRESULT WINAPI D3DDevice_CreateVertexBuffer(UINT bytes, DWORD, DWORD, DWORD, D3DVertexBuffer ** out) {
@@ -212,7 +224,7 @@ HRESULT WINAPI D3DTexture_GetSurfaceLevel(D3DTexture * texture, UINT level, D3DS
 	Resource * r = New(COMMON_SURFACE);
 	if (layout.linear) r->Format = texture->Format, r->Size = texture->Size;
 	else Encode(r, layout.Width(level), layout.Height(level), 1, 1, layout.format, 0);
-	r->Data = texture->Data + layout.Offset(level);
+	r->Data = texture->Data ? texture->Data + layout.Offset(level) : 0;
 	r->Parent = texture;
 	if (texture->Common & COMMON_CREATED) {
 		r->parent = texture;

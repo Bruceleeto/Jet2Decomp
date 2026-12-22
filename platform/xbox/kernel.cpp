@@ -1,4 +1,4 @@
-// The Xbox's kernel and Win32 functions that the game calls, on Linux: threads, events, files, memory, time, strings.
+// The Xbox's kernel and Win32 functions that the game calls, on Linux and KallistiOS: threads, events, files, memory, time, strings.
 //
 // Suspending is cooperative: a thread another one suspends goes on to its next wait and stops there. Stopping it
 // anywhere, as the Xbox does, could leave it holding a lock (malloc's, say), and the Dreamcast cannot do it either.
@@ -12,7 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
+#ifndef __DREAMCAST__
 #include <sys/mman.h>
+#endif
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -25,7 +27,39 @@
 #include "../platform.h"
 
 // glibc's layout, which -malign-double and -mms-bitfields both change (Makefile)
+#ifndef __DREAMCAST__
 static_assert(offsetof(struct stat64, st_size) == 44, "the system's structures are laid out wrongly");
+enum { STACK = 1 << 20 };
+#else
+// files are far smaller than 2 GB, and the C library has no more than one name for each
+#define stat64 stat
+#define fstat64 fstat
+#define lseek64 lseek
+#define off64_t off_t
+#define O_CLOEXEC 0
+enum { STACK = 64 << 10 };   // as the game's image asks of the Xbox
+
+static pthread_mutex_t s_fileLock = PTHREAD_MUTEX_INITIALIZER;
+template <class F> static ssize_t At(int fd, off_t at, F act) {
+	pthread_mutex_lock(&s_fileLock);
+	off_t was = lseek(fd, 0, SEEK_CUR);
+	ssize_t done = lseek(fd, at, SEEK_SET) < 0 ? -1 : act();
+	lseek(fd, was, SEEK_SET);
+	pthread_mutex_unlock(&s_fileLock);
+	return done;
+}
+static ssize_t pread64(int fd, void * to, size_t bytes, off_t at) { return At(fd, at, [&] { return read(fd, to, bytes); }); }
+static ssize_t pwrite64(int fd, const void * from, size_t bytes, off_t at) { return At(fd, at, [&] { return write(fd, from, bytes); }); }
+static int fsync(int) { return 0; }
+extern "C" int sched_yield(void);
+static void flockfile(FILE *) {}
+static void funlockfile(FILE *) {}
+extern "C" char * gcvt(double value, int digits, char * buffer);
+static int access(const char * path, int) {
+	struct stat status;
+	return stat(path, &status);
+}
+#endif
 
 namespace {
 
@@ -290,7 +324,7 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, DWORD, LPTHREAD_START_ROUTINE 
 	pthread_attr_t attributes;
 	pthread_attr_init(&attributes);
 	pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-	pthread_attr_setstacksize(&attributes, 1 << 20);
+	pthread_attr_setstacksize(&attributes, STACK);
 	pthread_t started;
 	int error = pthread_create(&started, &attributes, ThreadMain, thread);
 	pthread_attr_destroy(&attributes);
@@ -625,8 +659,9 @@ DWORD WINAPI XGetDiskSectorSizeA(LPCSTR) { return 2048; }
 PVOID WINAPI VirtualAlloc(PVOID address, SIZE_T bytes, DWORD, DWORD) {
 	if (address) return address;   // committing what is reserved: all of it is there already
 	if (!bytes) return NULL;
-#ifdef HEAP
-	void * memory = HeapMemalign(32, bytes);   // the Dreamcast has no pages to give
+#if defined HEAP || defined __DREAMCAST__
+	void * memory = NULL;
+	posix_memalign(&memory, 32, bytes);        // the Dreamcast has no pages to give
 	if (memory) memset(memory, 0, bytes);
 	else {
 #else
@@ -649,7 +684,7 @@ BOOL WINAPI VirtualFree(LPVOID address, SIZE_T, DWORD type) {
 	std::map<uintptr_t, size_t>::iterator region = s_regions.find((uintptr_t)address);
 	bool known = region != s_regions.end();
 	if (known) {
-#ifdef HEAP
+#if defined HEAP || defined __DREAMCAST__
 		free(address);
 #else
 		munmap(address, region->second);

@@ -1782,6 +1782,7 @@ static inline DWORD findFreeTile(D3DTILE * tile) {
 // use. The tile is not flagged for compression (0x80000000) when the back buffer is twice
 // the size of the front buffer in both directions. When the memory cannot be had the surface
 // object is not freed.
+extern const bool g_targetsInMemory;   // platform/platform.h
 static HRESULT CreateDepthSurface(UINT width, UINT height, UINT format, D3DSurface * * out, TiledSurface * table) {
 	int doubled = 0;
 	D3DSurface * back = NULL;
@@ -1818,7 +1819,8 @@ static HRESULT CreateDepthSurface(UINT width, UINT height, UINT format, D3DSurfa
 	D3DSurface * surface = new D3DSurface;
 	XGSetSurfaceHeader(width, height, (D3DFORMAT)format, surface, 0, 0);
 	bytes = (format == 0x30) ? 2 : 4;
-	memory = D3D_AllocContiguousMemory(bytes * width * height, 0x4000);
+	// Port: a renderer that keeps its targets elsewhere needs only an address for the tile
+	memory = D3D_AllocContiguousMemory(g_targetsInMemory ? bytes * width * height : 32, 0x4000);
 	if (memory != NULL) {
 		D3DResource_Register(surface, memory);
 		*out = surface;

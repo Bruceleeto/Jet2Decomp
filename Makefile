@@ -1,10 +1,11 @@
-# JSRF for 32-bit x86 Linux, with GCC.
+# JSRF for 32-bit x86 Linux and the Dreamcast, with GCC.
 #
 #   make -j8          build build/jsrf
 #   make -j8 objects  compile without linking
 #   make -k -j8       compile everything, going on past errors (a .log beside each object)
 #   make -k -j8 check   errors only, without generating code
-#   make -j8 sh4      compile the game with the Dreamcast's compiler into build/sh4, without linking
+#   make -j8 dreamcast   build jsrf.elf, with KallistiOS; its files are pc/ (platform/dreamcast/console.cpp says where it looks)
+#   make disc         jsrf.cdi, with as much of pc/ as fits (mkdcdisc)
 #   make report       the errors of the last run, counted by message
 #   make clean
 # RENDERER=null builds build/jsrf-null, which draws nothing, plays nothing and opens no window
@@ -21,6 +22,7 @@ CXX   := $(CROSS)g++
 BUILD ?= build$(if $(HEAP),/heap)
 OPT   ?= -O1
 MACHINE ?= -m32 -march=pentium3 -mfpmath=sse -mms-bitfields -malign-double
+KOS_BASE ?= /opt/toolchains/dc/kos
 SH4   ?= /opt/toolchains/dc/sh-elf/bin/sh-elf-
 RENDERER ?= gl
 SOUND ?= $(if $(filter null,$(RENDERER)),null,sdl)
@@ -42,13 +44,16 @@ SOURCES   := $(GAME) $(MUSASHI) $(CRI)
 OBJS      := $(call obj,$(filter $(SOURCES),$(ORDER)) $(filter-out $(ORDER),$(SOURCES)))
 
 # What stands in for the Xbox: src/XDK is never built. merged.cpp and cri_data.c are the game's own, in GCC's terms.
-PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) $(if $(filter null,$(RENDERER)),,$(wildcard platform/draw/*.cpp)) platform/sound/$(SOUND).cpp $(if $(HEAP),platform/heap/heap.cpp platform/heap/kos.c)
+PLATFORM   := $(wildcard platform/xbox/*.cpp platform/$(RENDERER)/*.cpp) $(if $(filter null,$(RENDERER)),,$(wildcard platform/draw/*.cpp)) platform/sound/$(SOUND).cpp $(if $(HEAP),platform/heap/heap.cpp platform/heap/kos.c)
+ifdef DREAMCAST
+PLATFORM   := $(filter-out platform/draw/input.cpp platform/pvr/window.cpp,$(PLATFORM)) platform/dreamcast/console.cpp
+endif
 PLATFORM_O := $(call obj,$(PLATFORM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)
 TARGET     := $(BUILD)/jsrf$(if $(filter-out gl,$(RENDERER)),-$(RENDERER),$(if $(filter null,$(SOUND)),-silent))
 LIBS       := $(if $(filter gl,$(RENDERER)),-lGL) $(if $(filter gl pvr sdl,$(RENDERER) $(SOUND)),-lSDL2) -lm -lpthread
 
-ifeq ($(RENDERER),pvr)
+ifeq ($(RENDERER)$(DREAMCAST),pvr)
 GPU_PVR_DIR := external/gpu_pvr
 GPU_PVR_OUT := $(BUILD)/external/gpu_pvr
 ARCH_FLAGS  := -m32
@@ -71,22 +76,48 @@ CXXFLAGS = $(FLAGS) -std=gnu++98 -fpermissive
 # Files are read straight into structures, whose packing was /Zp4 in the game and /Zp8 elsewhere.
 $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
-$(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17 $(if $(HEAP),-DHEAP) $(GPU_PVR_CFLAGS)
+$(PLATFORM_O): PACK := $(if $(DREAMCAST),,-mno-align-double -mno-ms-bitfields) -std=gnu++17 $(if $(HEAP),-DHEAP) $(GPU_PVR_CFLAGS)
 $(BUILD)/platform/heap/kos.c.o: PACK := -mno-align-double -mno-ms-bitfields -Iplatform/heap
 
 # Every vertex and every sample goes through these on the CPU.
-$(BUILD)/platform/draw/%.o $(BUILD)/platform/gl/%.o $(BUILD)/platform/pvr/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 -msse2
+$(BUILD)/platform/draw/%.o $(BUILD)/platform/gl/%.o $(BUILD)/platform/pvr/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 $(if $(DREAMCAST),,-msse2)
 
-.PHONY: all objects sh4 game_objects check report clean
+.PHONY: all objects dreamcast disc check report clean
 all: $(TARGET)
 objects: $(OBJS) $(PLATFORM_O) $(MERGED_O)
-sh4:
-	@$(MAKE) --no-print-directory game_objects CROSS=$(SH4) BUILD=build/sh4 MACHINE=
-game_objects: $(OBJS)
 
+# KallistiOS's flags (its environ.sh), but not its optimisation
+KOS_MACHINE := -ml -m4-single -mfsrra -mfsca -ffunction-sections -fdata-sections -matomic-model=soft-gusa -ftls-model=local-exec \
+               -D__DREAMCAST__ -D_arch_dreamcast=1 -D_arch_sub_pristine=1 -isystem $(KOS_BASE)/include \
+               -isystem $(KOS_BASE)/kernel/arch/dreamcast/include -isystem $(KOS_BASE)/addons/include
+dreamcast:
+	@$(MAKE) --no-print-directory DREAMCAST=1 RENDERER=pvr SOUND=null CROSS=$(SH4) BUILD=build/dreamcast TARGET=jsrf.elf MACHINE='$(KOS_MACHINE)'
+
+# All but the music, which is 1.5 GB of the 2.1. DISC_SETTINGS="JSRF_START=1,10,6 JSRF_TIMES=1" goes in the disc's jsrf.txt
+DISC_SETTINGS ?=
+disc: dreamcast
+	@rm -rf build/disc && mkdir -p build/disc/Media
+	@cp -al $(filter-out pc/Media/Z_ADX,$(wildcard pc/Media/*)) build/disc/Media/
+	@printf '%s\n' $(DISC_SETTINGS) > build/disc/jsrf.txt
+	@echo CDI jsrf.cdi
+	@mkdcdisc -q -e jsrf.elf -D build/disc -o jsrf.cdi -n JSRF -N
+
+ifdef DREAMCAST
+# The compiler puts constructors where they run from the last to the first, so the objects are given the other way round.
+# Its symbols begin with an underscore more.
+reverse = $(if $(1),$(call reverse,$(wordlist 2,$(words $(1)),$(1))) $(firstword $(1)))
+$(TARGET): $(OBJS) $(PLATFORM_O) $(MERGED_O) platform/merged.ld
+	@echo LD $@
+	@sed 's/\b_Z/__Z/g' platform/merged.ld > $(BUILD)/merged.ld
+	@$(CXX) -ml -m4-single -g -o $@ -T$(KOS_BASE)/utils/ldscripts/shlelf.xc -nostdlib -Wl,--gc-sections -Wl,-Map,$(BUILD)/jsrf.map \
+		$(PLATFORM_O) $(MERGED_O) $(call reverse,$(OBJS)) $(BUILD)/merged.ld -L$(KOS_BASE)/lib/dreamcast -L$(KOS_BASE)/addons/lib/dreamcast \
+		-Wl,--start-group -lpthread -lkallisti -lstdc++ -lm -lc -lgcc -Wl,--end-group
+	@$(CROSS)size $@
+else
 $(TARGET): $(OBJS) $(PLATFORM_O) $(MERGED_O) $(GPU_PVR_LIB) platform/merged.ld
 	@echo LD $@
 	@$(CXX) -m32 -no-pie -g -o $@ $(filter %.o %.ld %.a,$^) $(LIBS)
+endif
 
 $(BUILD)/%.c.o: %.c
 	@mkdir -p $(@D)

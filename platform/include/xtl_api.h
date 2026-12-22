@@ -243,6 +243,9 @@ void WINAPI XGSetIndexBufferHeader(UINT Length, DWORD Usage, DWORD Format, DWORD
 void WINAPI XGSetSurfaceHeader(UINT Width, UINT Height, D3DFORMAT Format, D3DSurface * pSurface, UINT Data, UINT Pitch);
 HRESULT WINAPI XGCompressRect(LPVOID pDestBuf, D3DFORMAT DestFormat, DWORD DestPitch, UINT Width, UINT Height, LPVOID pSrcData, D3DFORMAT SrcFormat, DWORD SrcPitch, FLOAT AlphaRef, DWORD Flags);
 DWORD WINAPI XGetAVPack(void);
+#ifdef __DREAMCAST__
+#define _gcvt XboxGcvt   /* newlib has another function of that name */
+#endif
 char * __cdecl _gcvt(double value, int digits, char * buffer);
 extern WORD * D3D__IndexData;
 extern DWORD D3D__RenderState[];
