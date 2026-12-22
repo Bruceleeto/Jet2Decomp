@@ -1845,6 +1845,11 @@ int CEventPlayer::StepSubtitles() {
 	if (line >= (int)lines) {
 		line = lines - 1;
 	}
+	// Port: events 36 and 260 have style 19, past the end of the table, for a line that is in Japanese in every language.
+	// The Xbox made a window of no kind for it, writing outside the window manager. There is no box for it: no subtitles.
+	if (data->lineStyles[data->language][line] >= 5) {
+		return 1;
+	}
 	this->textBox = g_subtitleBoxes[data->lineStyles[data->language][line]];
 	if (this->textBox == 4 && data->secondBoxFlags[data->language][line] != 0) {
 		this->textBox = 5;
