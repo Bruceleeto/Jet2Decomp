@@ -199,9 +199,11 @@ typedef char check2_0x30[MEMBER_OFFSET(CStreamSound, pendingParams) == 0x30 ? 1 
 typedef char check2_0xE8[MEMBER_OFFSET(CStreamSound, volume) == 0xE8 ? 1 : -1];
 typedef char check2_0x12C[MEMBER_OFFSET(CStreamSound, stream) == 0x12C ? 1 : -1];
 typedef char check2_0x380[MEMBER_OFFSET(CStreamSound, state) == 0x380 ? 1 : -1];
+#ifdef _MSC_VER   // past the first vector or list, whose size is the library's own
 typedef char check2_0x3D0[MEMBER_OFFSET(CStreamSound, entries) == 0x3D0 ? 1 : -1];
 typedef char check2_0x720[MEMBER_OFFSET(CStreamSound, filter) == 0x720 ? 1 : -1];
 typedef char check2_0x838[MEMBER_OFFSET(CStreamSound, inner) == 0x838 ? 1 : -1];
+#endif
 typedef char check2_Desc[sizeof(SoundDesc) == 0x23C ? 1 : -1];
 
 // ---- the class factory CStreamSoundFactory ----

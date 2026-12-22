@@ -1,0 +1,680 @@
+/* Stands for the XDK's xtl.h: the types and constants of Win32, Direct3D 8, DirectSound and XInput that the game
+   uses. Layouts and values are the Xbox's, as src/XDK has them. The Xbox's Direct3D numbers its states and
+   operations as its GPU does, not as the PC's headers do. */
+#ifndef XTL_H
+#define XTL_H
+
+#include <stddef.h>
+#include <stdarg.h>
+#include <string.h>
+
+/* ---- Win32 ---- */
+
+#define WINAPI   __stdcall
+#define CALLBACK __stdcall
+#define APIENTRY __stdcall
+#define STDMETHODCALLTYPE __stdcall
+#define CONST const
+#define VOID void
+#define TRUE 1
+#define FALSE 0
+
+typedef unsigned char BYTE, UCHAR, BOOLEAN;
+typedef unsigned short WORD, USHORT;
+typedef unsigned long DWORD, ULONG, SIZE_T, ULONG_PTR, DWORD_PTR;
+typedef unsigned int UINT;
+typedef int INT, BOOL;
+typedef short SHORT;
+typedef long LONG, HRESULT, LONG_PTR;
+typedef char CHAR;
+typedef wchar_t WCHAR;   /* 16 bits: -fshort-wchar */
+typedef float FLOAT;
+typedef long long LONGLONG;
+typedef unsigned long long ULONGLONG;
+typedef void * HANDLE, * PVOID, * LPVOID, * HGLOBAL, * HLOCAL, * HWND, * HMODULE, * HINSTANCE;
+typedef const void * LPCVOID;
+typedef char * LPSTR, * PCHAR, * PSTR;
+typedef const char * LPCSTR, * PCSTR;
+typedef WCHAR * LPWSTR;
+typedef const WCHAR * LPCWSTR;
+typedef BYTE * LPBYTE, * PBYTE, * PUCHAR;
+typedef WORD * LPWORD, * PWORD;
+typedef DWORD * LPDWORD, * PDWORD;
+typedef ULONG * PULONG;
+typedef LONG * LPLONG, * PLONG;
+typedef BOOL * LPBOOL, * PBOOL;
+
+/* The game packs its structures by 4 and MUSASHI by 8; what both share must not depend on it. */
+#pragma pack(push, 4)
+
+typedef union _LARGE_INTEGER {
+	struct { DWORD LowPart; LONG HighPart; };
+	struct { DWORD LowPart; LONG HighPart; } u;
+	LONGLONG QuadPart;
+} LARGE_INTEGER, * PLARGE_INTEGER;
+typedef union _ULARGE_INTEGER {
+	struct { DWORD LowPart; DWORD HighPart; };
+	struct { DWORD LowPart; DWORD HighPart; } u;
+	ULONGLONG QuadPart;
+} ULARGE_INTEGER, * PULARGE_INTEGER;
+
+typedef struct _GUID { DWORD Data1; WORD Data2; WORD Data3; BYTE Data4[8]; } GUID, IID;
+#ifdef __cplusplus
+typedef const GUID & REFGUID;
+typedef const IID & REFIID;
+#endif
+
+typedef struct _FILETIME { DWORD dwLowDateTime; DWORD dwHighDateTime; } FILETIME, * LPFILETIME, * PFILETIME;
+typedef struct _SYSTEMTIME {
+	WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+} SYSTEMTIME, * LPSYSTEMTIME;
+typedef struct _SECURITY_ATTRIBUTES {
+	DWORD nLength; LPVOID lpSecurityDescriptor; BOOL bInheritHandle;
+} SECURITY_ATTRIBUTES, * LPSECURITY_ATTRIBUTES;
+typedef struct _OVERLAPPED {
+	DWORD Internal, InternalHigh, Offset, OffsetHigh;
+	HANDLE hEvent;
+} OVERLAPPED, * LPOVERLAPPED;
+typedef struct _WIN32_FIND_DATA {
+	DWORD dwFileAttributes;
+	FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+	DWORD nFileSizeHigh, nFileSizeLow, dwReserved0, dwReserved1;
+	char cFileName[260];
+	char cAlternateFileName[14];
+} WIN32_FIND_DATA, WIN32_FIND_DATAA, * LPWIN32_FIND_DATA;
+typedef struct tagRECT { LONG left, top, right, bottom; } RECT, * LPRECT;
+typedef struct tagPOINT { LONG x, y; } POINT, * LPPOINT;
+typedef struct _RTL_CRITICAL_SECTION {   /* 0x1C bytes, a kernel event first */
+	DWORD Event[4];
+	LONG LockCount, RecursionCount;
+	HANDLE OwningThread;
+} CRITICAL_SECTION, RTL_CRITICAL_SECTION, * LPCRITICAL_SECTION;
+
+typedef DWORD (WINAPI * LPTHREAD_START_ROUTINE)(LPVOID lpParameter);
+typedef LPTHREAD_START_ROUTINE PTHREAD_START_ROUTINE;
+typedef void (WINAPI * LPOVERLAPPED_COMPLETION_ROUTINE)(DWORD error, DWORD bytes, LPOVERLAPPED overlapped);
+
+#ifdef __cplusplus
+struct IUnknown {
+	virtual HRESULT __stdcall QueryInterface(const IID & riid, void * * ppvObject) = 0;
+	virtual ULONG __stdcall AddRef() = 0;
+	virtual ULONG __stdcall Release() = 0;
+};
+struct IClassFactory : IUnknown {
+	virtual HRESULT __stdcall CreateInstance(IUnknown * outer, const IID & riid, void * * ppvObject) = 0;
+	virtual HRESULT __stdcall LockServer(BOOL lock) = 0;
+};
+extern "C" const IID IID_IUnknown, IID_IClassFactory;
+#else
+typedef struct IUnknown IUnknown;
+#endif
+typedef IUnknown * LPUNKNOWN;
+
+#define SUCCEEDED(hr) ((HRESULT)(hr) >= 0)
+#define FAILED(hr)    ((HRESULT)(hr) < 0)
+#define S_OK            ((HRESULT)0L)
+#define S_FALSE         ((HRESULT)1L)
+#define CO_E_NOTINITIALIZED       ((HRESULT)0x800401F0L)
+#define CO_E_ALREADYINITIALIZED   ((HRESULT)0x800401F1L)
+#define CLASS_E_CLASSNOTAVAILABLE ((HRESULT)0x80040111L)
+#define TYPE_E_BUFFERTOOSMALL     ((HRESULT)0x80028016L)
+#define HRESULT_FROM_WIN32(x) ((HRESULT)(x) <= 0 ? (HRESULT)(x) : (HRESULT)(((x) & 0xFFFF) | 0x80070000))
+#define E_NOTIMPL       ((HRESULT)0x80004001L)
+#define E_NOINTERFACE   ((HRESULT)0x80004002L)
+#define E_POINTER       ((HRESULT)0x80004003L)
+#define E_ABORT         ((HRESULT)0x80004004L)
+#define E_FAIL          ((HRESULT)0x80004005L)
+#define E_PENDING       ((HRESULT)0x8000000AL)
+#define E_UNEXPECTED    ((HRESULT)0x8000FFFFL)
+#define E_ACCESSDENIED  ((HRESULT)0x80070005L)
+#define E_OUTOFMEMORY   ((HRESULT)0x8007000EL)
+#define E_INVALIDARG    ((HRESULT)0x80070057L)
+
+#define ERROR_SUCCESS 0L
+#define ERROR_FILE_NOT_FOUND 2
+#define ERROR_PATH_NOT_FOUND 3
+#define ERROR_ACCESS_DENIED 5
+#define ERROR_INVALID_HANDLE 6
+#define ERROR_NOT_ENOUGH_MEMORY 8
+#define ERROR_NO_MORE_FILES 18
+#define ERROR_HANDLE_EOF 38
+#define ERROR_FILE_EXISTS 80
+#define ERROR_CANNOT_MAKE 82
+#define ERROR_INVALID_PARAMETER 87
+#define ERROR_DISK_FULL 112
+#define ERROR_NEGATIVE_SEEK 131
+#define ERROR_ALREADY_EXISTS 183
+#define ERROR_IO_INCOMPLETE 996
+#define ERROR_IO_PENDING 997
+#define ERROR_DEVICE_NOT_CONNECTED 1167L
+#define ERROR_NOT_FOUND 1168
+#define STATUS_PENDING 0x00000103L
+
+#define INFINITE 0xFFFFFFFF
+#define MAXIMUM_WAIT_OBJECTS 64
+#define WAIT_OBJECT_0 0
+#define WAIT_ABANDONED 0x80
+#define WAIT_ABANDONED_0 0x80
+#define WAIT_IO_COMPLETION 0xC0
+#define WAIT_TIMEOUT 258
+#define WAIT_FAILED 0xFFFFFFFF
+#define STILL_ACTIVE 259
+
+#define INVALID_HANDLE_VALUE ((HANDLE)-1)
+#define MAX_PATH 260
+#define GENERIC_READ  0x80000000L
+#define GENERIC_WRITE 0x40000000L
+#define FILE_SHARE_READ 1
+#define FILE_SHARE_WRITE 2
+#define FILE_SHARE_DELETE 4
+#define CREATE_NEW 1
+#define CREATE_ALWAYS 2
+#define OPEN_EXISTING 3
+#define OPEN_ALWAYS 4
+#define TRUNCATE_EXISTING 5
+#define FILE_BEGIN 0
+#define FILE_CURRENT 1
+#define FILE_END 2
+#define FILE_ATTRIBUTE_READONLY 1
+#define FILE_ATTRIBUTE_HIDDEN 2
+#define FILE_ATTRIBUTE_SYSTEM 4
+#define FILE_ATTRIBUTE_DIRECTORY 0x10
+#define FILE_ATTRIBUTE_ARCHIVE 0x20
+#define FILE_ATTRIBUTE_NORMAL 0x80
+#define FILE_FLAG_WRITE_THROUGH 0x80000000
+#define FILE_FLAG_OVERLAPPED 0x40000000
+#define FILE_FLAG_NO_BUFFERING 0x20000000
+#define FILE_FLAG_RANDOM_ACCESS 0x10000000
+#define FILE_FLAG_SEQUENTIAL_SCAN 0x08000000
+
+#define MEM_COMMIT 0x1000
+#define MEM_RESERVE 0x2000
+#define MEM_DECOMMIT 0x4000
+#define MEM_RELEASE 0x8000
+#define MEM_FREE 0x10000
+#define PAGE_NOACCESS 0x01
+#define PAGE_READONLY 0x02
+#define PAGE_READWRITE 0x04
+#define PAGE_WRITECOMBINE 0x400
+#define HEAP_ZERO_MEMORY 8
+#define GMEM_FIXED 0
+#define GMEM_ZEROINIT 0x40
+#define LMEM_FIXED 0
+#define LMEM_ZEROINIT 0x40
+#define GPTR 0x40
+
+#define CREATE_SUSPENDED 4
+#define THREAD_PRIORITY_IDLE (-15)
+#define THREAD_PRIORITY_LOWEST (-2)
+#define THREAD_PRIORITY_BELOW_NORMAL (-1)
+#define THREAD_PRIORITY_NORMAL 0
+#define THREAD_PRIORITY_ABOVE_NORMAL 1
+#define THREAD_PRIORITY_HIGHEST 2
+#define THREAD_PRIORITY_TIME_CRITICAL 15
+#define THREAD_PRIORITY_ERROR_RETURN 0x7FFFFFFF
+
+#define LOWORD(v) ((WORD)((DWORD)(v) & 0xFFFF))
+#define HIWORD(v) ((WORD)((DWORD)(v) >> 16))
+#define LOBYTE(v) ((BYTE)((DWORD)(v) & 0xFF))
+#define HIBYTE(v) ((BYTE)((DWORD)(v) >> 8))
+#define MAKELONG(low, high) ((LONG)((WORD)(low) | ((DWORD)(WORD)(high) << 16)))
+#define MAKEWORD(low, high) ((WORD)((BYTE)(low) | ((WORD)(BYTE)(high) << 8)))
+#define ZeroMemory(to, bytes) memset((to), 0, (bytes))
+#define CopyMemory(to, from, bytes) memcpy((to), (from), (bytes))
+
+/* ---- Direct3D 8 ---- */
+
+typedef DWORD D3DCOLOR;
+typedef struct D3DVECTOR { float x, y, z; } D3DVECTOR;
+typedef struct D3DCOLORVALUE { float r, g, b, a; } D3DCOLORVALUE;
+typedef struct D3DRECT { LONG x1, y1, x2, y2; } D3DRECT;
+typedef struct _D3DMATRIX {
+	union {
+		struct {
+			float _11, _12, _13, _14;
+			float _21, _22, _23, _24;
+			float _31, _32, _33, _34;
+			float _41, _42, _43, _44;
+		};
+		float m[4][4];
+	};
+} D3DMATRIX;
+typedef struct D3DVBLANKDATA { DWORD VBlank, Swap, Flags; } D3DVBLANKDATA;
+typedef void (__cdecl * D3DVBLANKCALLBACK)(D3DVBLANKDATA * pData);
+
+#include "../../src/XDK/D3D/d3dfmt.h"
+
+typedef DWORD D3DDEVTYPE, D3DRESOURCETYPE, D3DMULTISAMPLE_TYPE, D3DRENDERSTATETYPE, D3DTEXTURESTAGESTATETYPE,
+              D3DTRANSFORMSTATETYPE, D3DLIGHTTYPE, D3DPRIMITIVETYPE, D3DBACKBUFFER_TYPE;
+
+#ifdef __cplusplus
+struct D3DResource { DWORD Common; DWORD Data; DWORD Lock; };
+struct D3DPixelContainer : D3DResource { DWORD Format; DWORD Size; };
+struct D3DBaseTexture : D3DPixelContainer {};
+struct D3DTexture : D3DBaseTexture {};
+struct D3DVolumeTexture : D3DBaseTexture {};
+struct D3DCubeTexture : D3DBaseTexture {};
+struct D3DSurface : D3DPixelContainer { D3DBaseTexture * Parent; };
+struct D3DVertexBuffer : D3DResource {};
+struct D3DIndexBuffer : D3DResource {};
+struct IDirect3D8;
+#else
+typedef struct D3DResource { DWORD Common, Data, Lock; } D3DResource, D3DVertexBuffer, D3DIndexBuffer;
+typedef struct D3DPixelContainer { DWORD Common, Data, Lock, Format, Size; }
+	D3DPixelContainer, D3DBaseTexture, D3DTexture, D3DVolumeTexture, D3DCubeTexture;
+typedef struct D3DSurface { DWORD Common, Data, Lock, Format, Size; D3DBaseTexture * Parent; } D3DSurface;
+typedef struct IDirect3D8 IDirect3D8;
+#endif
+typedef D3DResource IDirect3DResource8;
+typedef D3DBaseTexture IDirect3DBaseTexture8;
+typedef D3DTexture IDirect3DTexture8;
+typedef D3DSurface IDirect3DSurface8;
+typedef D3DVertexBuffer IDirect3DVertexBuffer8;
+typedef D3DIndexBuffer IDirect3DIndexBuffer8;
+
+typedef struct _D3DPRESENT_PARAMETERS {
+	UINT BackBufferWidth, BackBufferHeight;
+	D3DFORMAT BackBufferFormat;
+	UINT BackBufferCount;
+	D3DMULTISAMPLE_TYPE MultiSampleType;
+	DWORD SwapEffect;
+	HWND hDeviceWindow;
+	BOOL Windowed, EnableAutoDepthStencil;
+	D3DFORMAT AutoDepthStencilFormat;
+	DWORD Flags;
+	UINT FullScreen_RefreshRateInHz, FullScreen_PresentationInterval;
+	D3DSurface * BufferSurfaces[3];
+	D3DSurface * DepthStencilSurface;
+} D3DPRESENT_PARAMETERS;
+typedef struct _D3DMATERIAL8 { D3DCOLORVALUE Diffuse, Ambient, Specular, Emissive; float Power; } D3DMATERIAL8;
+typedef struct _D3DLIGHT8 {
+	D3DLIGHTTYPE Type;
+	D3DCOLORVALUE Diffuse, Specular, Ambient;
+	D3DVECTOR Position, Direction;
+	float Range, Falloff, Attenuation0, Attenuation1, Attenuation2, Theta, Phi;
+} D3DLIGHT8;
+typedef struct _D3DGAMMARAMP { BYTE red[256], green[256], blue[256]; } D3DGAMMARAMP;
+typedef struct _D3DRASTER_STATUS { BOOL InVBlank; UINT ScanLine; } D3DRASTER_STATUS;
+typedef struct _D3DVIEWPORT8 { DWORD X, Y, Width, Height; float MinZ, MaxZ; } D3DVIEWPORT8;
+typedef struct _D3DTILE { DWORD Flags; void * pMemory; DWORD Size, Pitch, ZStartTag, ZOffset; } D3DTILE;
+typedef struct _D3DDISPLAYMODE { UINT Width, Height, RefreshRate; DWORD Flags; D3DFORMAT Format; } D3DDISPLAYMODE;
+typedef struct _D3DLOCKED_RECT { INT Pitch; void * pBits; } D3DLOCKED_RECT;
+typedef struct _D3DLOCKED_BOX { INT RowPitch, SlicePitch; void * pBits; } D3DLOCKED_BOX;
+typedef struct _D3DBOX { UINT Left, Top, Right, Bottom, Front, Back; } D3DBOX;
+typedef struct _D3DSURFACE_DESC {
+	D3DFORMAT Format;
+	D3DRESOURCETYPE Type;
+	DWORD Usage;
+	UINT Size;
+	D3DMULTISAMPLE_TYPE MultiSampleType;
+	UINT Width, Height;
+} D3DSURFACE_DESC;
+typedef struct _D3DPixelShaderDef {
+	DWORD PSAlphaInputs[8], PSFinalCombinerInputsABCD, PSFinalCombinerInputsEFG, PSConstant0[8], PSConstant1[8],
+	      PSAlphaOutputs[8], PSRGBInputs[8], PSCompareMode, PSFinalCombinerConstant0, PSFinalCombinerConstant1,
+	      PSRGBOutputs[8], PSCombinerCount, PSTextureModes, PSDotMapping, PSInputTexture, PSC0Mapping, PSC1Mapping,
+	      PSFinalCombinerConstants;
+} D3DPIXELSHADERDEF;
+typedef struct _D3DCAPS8 {
+	D3DDEVTYPE DeviceType;
+	UINT AdapterOrdinal;
+	DWORD Caps;
+	DWORD Caps2;
+	DWORD Caps3;
+	DWORD PresentationIntervals;
+	DWORD CursorCaps;
+	DWORD DevCaps;
+	DWORD PrimitiveMiscCaps;
+	DWORD RasterCaps;
+	DWORD ZCmpCaps;
+	DWORD SrcBlendCaps;
+	DWORD DestBlendCaps;
+	DWORD AlphaCmpCaps;
+	DWORD ShadeCaps;
+	DWORD TextureCaps;
+	DWORD TextureFilterCaps;
+	DWORD CubeTextureFilterCaps;
+	DWORD VolumeTextureFilterCaps;
+	DWORD TextureAddressCaps;
+	DWORD VolumeTextureAddressCaps;
+	DWORD LineCaps;
+	DWORD MaxTextureWidth, MaxTextureHeight;
+	DWORD MaxVolumeExtent;
+	DWORD MaxTextureRepeat;
+	DWORD MaxTextureAspectRatio;
+	DWORD MaxAnisotropy;
+	float MaxVertexW;
+	float GuardBandLeft;
+	float GuardBandTop;
+	float GuardBandRight;
+	float GuardBandBottom;
+	float ExtentsAdjust;
+	DWORD StencilCaps;
+	DWORD FVFCaps;
+	DWORD TextureOpCaps;
+	DWORD MaxTextureBlendStages;
+	DWORD MaxSimultaneousTextures;
+	DWORD VertexProcessingCaps;
+	DWORD MaxActiveLights;
+	DWORD MaxUserClipPlanes;
+	DWORD MaxVertexBlendMatrices;
+	DWORD MaxVertexBlendMatrixIndex;
+	float MaxPointSize;
+	DWORD MaxPrimitiveCount;
+	DWORD MaxVertexIndex;
+	DWORD MaxStreams;
+	DWORD MaxStreamStride;
+	DWORD VertexShaderVersion;
+	DWORD MaxVertexShaderConst;
+	DWORD PixelShaderVersion;
+	float MaxPixelShaderValue;
+} D3DCAPS8;
+
+/* The device's capabilities, the same values as on a PC */
+#define D3DCAPS2_FULLSCREENGAMMA 0x00020000
+#define D3DDEVCAPS_HWTRANSFORMANDLIGHT 0x0010000
+#define D3DDEVCAPS_NPATCHES 0x1000000
+#define D3DPBLENDCAPS_DESTALPHA 0x0040
+#define D3DPBLENDCAPS_DESTCOLOR 0x0100
+#define D3DPBLENDCAPS_INVDESTALPHA 0x0080
+#define D3DPBLENDCAPS_INVDESTCOLOR 0x0200
+#define D3DPBLENDCAPS_INVSRCALPHA 0x0020
+#define D3DPBLENDCAPS_INVSRCCOLOR 0x0008
+#define D3DPBLENDCAPS_ONE 0x0002
+#define D3DPBLENDCAPS_SRCALPHA 0x0010
+#define D3DPBLENDCAPS_SRCCOLOR 0x0004
+#define D3DPBLENDCAPS_ZERO 0x0001
+#define D3DPCMPCAPS_ALWAYS 0x80
+#define D3DPCMPCAPS_EQUAL 0x04
+#define D3DPCMPCAPS_GREATER 0x10
+#define D3DPCMPCAPS_GREATEREQUAL 0x40
+#define D3DPCMPCAPS_LESS 0x02
+#define D3DPCMPCAPS_LESSEQUAL 0x08
+#define D3DPCMPCAPS_NEVER 0x01
+#define D3DPCMPCAPS_NOTEQUAL 0x20
+#define D3DPMISCCAPS_CULLCCW 0x00000040
+#define D3DPMISCCAPS_CULLCW 0x00000020
+#define D3DPMISCCAPS_CULLNONE 0x00000010
+#define D3DPMISCCAPS_MASKZ 0x00000002
+#define D3DPRASTERCAPS_DITHER 0x00000001
+#define D3DPRASTERCAPS_FOGTABLE 0x00000100
+#define D3DPRASTERCAPS_WBUFFER 0x00040000
+#define D3DPTADDRESSCAPS_CLAMP 0x04
+#define D3DPTADDRESSCAPS_INDEPENDENTUV 0x10
+#define D3DPTADDRESSCAPS_MIRROR 0x02
+#define D3DPTADDRESSCAPS_WRAP 0x01
+#define D3DPTEXTURECAPS_ALPHA 0x00004
+#define D3DPTEXTURECAPS_CUBEMAP 0x00800
+#define D3DPTEXTURECAPS_MIPMAP 0x04000
+#define D3DPTEXTURECAPS_PROJECTED 0x00400
+#define D3DPTEXTURECAPS_VOLUMEMAP 0x02000
+#define D3DPTFILTERCAPS_MAGFAFLATCUBIC 0x08000000
+#define D3DPTFILTERCAPS_MAGFGAUSSIANCUBIC 0x10000000
+#define D3DPTFILTERCAPS_MAGFLINEAR 0x02000000
+#define D3DPTFILTERCAPS_MAGFPOINT 0x01000000
+#define D3DPTFILTERCAPS_MIPFLINEAR 0x00020000
+#define D3DPTFILTERCAPS_MIPFPOINT 0x00010000
+#define D3DSTENCILCAPS_DECR 0x80
+#define D3DSTENCILCAPS_DECRSAT 0x10
+#define D3DSTENCILCAPS_INCR 0x40
+#define D3DSTENCILCAPS_INCRSAT 0x08
+#define D3DSTENCILCAPS_INVERT 0x20
+#define D3DSTENCILCAPS_KEEP 0x01
+#define D3DSTENCILCAPS_REPLACE 0x04
+#define D3DSTENCILCAPS_ZERO 0x02
+#define D3DTEXOPCAPS_ADD 0x0000040
+#define D3DTEXOPCAPS_ADDSIGNED 0x0000080
+#define D3DTEXOPCAPS_ADDSIGNED2X 0x0000100
+#define D3DTEXOPCAPS_ADDSMOOTH 0x0000400
+#define D3DTEXOPCAPS_BLENDCURRENTALPHA 0x0008000
+#define D3DTEXOPCAPS_BLENDDIFFUSEALPHA 0x0000800
+#define D3DTEXOPCAPS_BLENDFACTORALPHA 0x0002000
+#define D3DTEXOPCAPS_BLENDTEXTUREALPHA 0x0001000
+#define D3DTEXOPCAPS_BLENDTEXTUREALPHAPM 0x0004000
+#define D3DTEXOPCAPS_BUMPENVMAP 0x0200000
+#define D3DTEXOPCAPS_BUMPENVMAPLUMINANCE 0x0400000
+#define D3DTEXOPCAPS_DISABLE 0x0000001
+#define D3DTEXOPCAPS_DOTPRODUCT3 0x0800000
+#define D3DTEXOPCAPS_LERP 0x2000000
+#define D3DTEXOPCAPS_MODULATE 0x0000008
+#define D3DTEXOPCAPS_MODULATE2X 0x0000010
+#define D3DTEXOPCAPS_MODULATE4X 0x0000020
+#define D3DTEXOPCAPS_MODULATEALPHA_ADDCOLOR 0x0020000
+#define D3DTEXOPCAPS_MODULATECOLOR_ADDALPHA 0x0040000
+#define D3DTEXOPCAPS_MODULATEINVALPHA_ADDCOLOR 0x0080000
+#define D3DTEXOPCAPS_MODULATEINVCOLOR_ADDALPHA 0x0100000
+#define D3DTEXOPCAPS_MULTIPLYADD 0x1000000
+#define D3DTEXOPCAPS_PREMODULATE 0x0010000
+#define D3DTEXOPCAPS_SELECTARG1 0x0000002
+#define D3DTEXOPCAPS_SELECTARG2 0x0000004
+#define D3DTEXOPCAPS_SUBTRACT 0x0000200
+#define D3DVTXPCAPS_DIRECTIONALLIGHTS 0x00000008
+#define D3DVTXPCAPS_MATERIALSOURCE7 0x00000002
+#define D3DVTXPCAPS_POSITIONALLIGHTS 0x00000010
+#define D3DVTXPCAPS_TEXGEN 0x00000001
+#define D3DVTXPCAPS_TWEENING 0x00000040
+
+/* The Xbox's own numbers from here on */
+enum {
+	D3DRS_ZFUNC = 57, D3DRS_ALPHAFUNC, D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE, D3DRS_ALPHAREF,
+	D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_ZWRITEENABLE, D3DRS_DITHERENABLE, D3DRS_SHADEMODE,
+	D3DRS_COLORWRITEENABLE, D3DRS_STENCILZFAIL, D3DRS_STENCILPASS, D3DRS_STENCILFUNC, D3DRS_STENCILREF,
+	D3DRS_STENCILMASK, D3DRS_STENCILWRITEMASK, D3DRS_BLENDOP, D3DRS_BLENDCOLOR,
+	D3DRS_SIMPLE_MAX = 82,
+	D3DRS_FOGENABLE = 82, D3DRS_FOGTABLEMODE, D3DRS_FOGSTART, D3DRS_FOGEND, D3DRS_FOGDENSITY, D3DRS_RANGEFOGENABLE,
+	D3DRS_LIGHTING = 92, D3DRS_SPECULARENABLE, D3DRS_LOCALVIEWER, D3DRS_COLORVERTEX,
+	D3DRS_SPECULARMATERIALSOURCE = 100, D3DRS_DIFFUSEMATERIALSOURCE, D3DRS_AMBIENTMATERIALSOURCE,
+	D3DRS_EMISSIVEMATERIALSOURCE, D3DRS_BACKAMBIENT, D3DRS_AMBIENT, D3DRS_POINTSIZE, D3DRS_POINTSIZE_MIN,
+	D3DRS_POINTSPRITEENABLE, D3DRS_POINTSCALEENABLE, D3DRS_POINTSCALE_A, D3DRS_POINTSCALE_B, D3DRS_POINTSCALE_C,
+	D3DRS_POINTSIZE_MAX,
+	D3DRS_DEFERRED_MAX = 117,
+	D3DRS_PSTEXTUREMODES = 117, D3DRS_VERTEXBLEND, D3DRS_FOGCOLOR, D3DRS_FILLMODE, D3DRS_BACKFILLMODE,
+	D3DRS_TWOSIDEDLIGHTING, D3DRS_NORMALIZENORMALS, D3DRS_ZENABLE, D3DRS_STENCILENABLE, D3DRS_STENCILFAIL,
+	D3DRS_FRONTFACE, D3DRS_CULLMODE, D3DRS_TEXTUREFACTOR, D3DRS_ZBIAS, D3DRS_LOGICOP, D3DRS_EDGEANTIALIAS,
+	D3DRS_MULTISAMPLEANTIALIAS, D3DRS_MULTISAMPLEMASK, D3DRS_MULTISAMPLEMODE, D3DRS_MULTISAMPLERENDERTARGETMODE,
+	D3DRS_SHADOWFUNC, D3DRS_LINEWIDTH, D3DRS_DXT1NOISEENABLE, D3DRS_YUVENABLE, D3DRS_OCCLUSIONCULLENABLE,
+	D3DRS_STENCILCULLENABLE, D3DRS_ROPZCMPALWAYSREAD, D3DRS_ROPZREAD, D3DRS_DONOTCULLUNCOMPRESSED,
+	D3DRS_MAX
+};
+enum {
+	D3DTSS_ADDRESSU, D3DTSS_ADDRESSV, D3DTSS_ADDRESSW, D3DTSS_MAGFILTER, D3DTSS_MINFILTER, D3DTSS_MIPFILTER,
+	D3DTSS_MIPMAPLODBIAS, D3DTSS_MAXMIPLEVEL, D3DTSS_MAXANISOTROPY, D3DTSS_COLORKEYOP, D3DTSS_COLORSIGN,
+	D3DTSS_ALPHAKILL, D3DTSS_DEFERRED_TEXTURE_STATE_MAX,
+	D3DTSS_COLOROP = 12, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_ALPHAOP, D3DTSS_ALPHAARG0,
+	D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_RESULTARG, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTSS_DEFERRED_MAX,
+	D3DTSS_BUMPENVMAT00 = 22, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT11, D3DTSS_BUMPENVMAT10, D3DTSS_BUMPENVLSCALE,
+	D3DTSS_BUMPENVLOFFSET, D3DTSS_TEXCOORDINDEX, D3DTSS_BORDERCOLOR, D3DTSS_COLORKEYCOLOR, D3DTSS_MAX
+};
+enum {
+	D3DTOP_DISABLE = 1, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2, D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X,
+	D3DTOP_ADD, D3DTOP_ADDSIGNED, D3DTOP_ADDSIGNED2X, D3DTOP_SUBTRACT, D3DTOP_ADDSMOOTH, D3DTOP_BLENDDIFFUSEALPHA,
+	D3DTOP_BLENDCURRENTALPHA, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_BLENDFACTORALPHA, D3DTOP_BLENDTEXTUREALPHAPM,
+	D3DTOP_PREMODULATE, D3DTOP_MODULATEALPHA_ADDCOLOR, D3DTOP_MODULATECOLOR_ADDALPHA,
+	D3DTOP_MODULATEINVALPHA_ADDCOLOR, D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_DOTPRODUCT3, D3DTOP_MULTIPLYADD,
+	D3DTOP_LERP, D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE
+};
+enum { D3DTA_DIFFUSE, D3DTA_CURRENT, D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTA_SPECULAR, D3DTA_TEMP };
+enum { D3DTEXF_NONE, D3DTEXF_POINT, D3DTEXF_LINEAR, D3DTEXF_ANISOTROPIC, D3DTEXF_QUINCUNX, D3DTEXF_GAUSSIANCUBIC };
+enum { D3DTADDRESS_WRAP = 1, D3DTADDRESS_MIRROR, D3DTADDRESS_CLAMP, D3DTADDRESS_BORDER, D3DTADDRESS_CLAMPTOEDGE };
+enum {
+	D3DBLEND_ZERO = 0, D3DBLEND_ONE = 1, D3DBLEND_SRCCOLOR = 0x300, D3DBLEND_INVSRCCOLOR, D3DBLEND_SRCALPHA,
+	D3DBLEND_INVSRCALPHA, D3DBLEND_DESTALPHA, D3DBLEND_INVDESTALPHA, D3DBLEND_DESTCOLOR, D3DBLEND_INVDESTCOLOR,
+	D3DBLEND_SRCALPHASAT
+};
+enum {
+	D3DCMP_NEVER = 0x200, D3DCMP_LESS, D3DCMP_EQUAL, D3DCMP_LESSEQUAL, D3DCMP_GREATER, D3DCMP_NOTEQUAL,
+	D3DCMP_GREATEREQUAL, D3DCMP_ALWAYS
+};
+enum {
+	D3DSTENCILOP_ZERO = 0, D3DSTENCILOP_KEEP = 0x1E00, D3DSTENCILOP_REPLACE, D3DSTENCILOP_INCRSAT,
+	D3DSTENCILOP_DECRSAT, D3DSTENCILOP_INVERT = 0x150A, D3DSTENCILOP_INCR = 0x8507, D3DSTENCILOP_DECR = 0x8508
+};
+enum { D3DSHADE_FLAT = 0x1D00, D3DSHADE_GOURAUD = 0x1D01 };
+enum { D3DFILL_POINT = 0x1B00, D3DFILL_WIREFRAME, D3DFILL_SOLID };
+enum { D3DCULL_NONE = 0, D3DCULL_CW = 0x900, D3DCULL_CCW = 0x901 };
+enum { D3DFOG_NONE, D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR };
+enum { D3DLIGHT_POINT = 1, D3DLIGHT_SPOT, D3DLIGHT_DIRECTIONAL };
+enum {
+	D3DTS_VIEW, D3DTS_PROJECTION, D3DTS_TEXTURE0, D3DTS_TEXTURE1, D3DTS_TEXTURE2, D3DTS_TEXTURE3, D3DTS_WORLD,
+	D3DTS_WORLD1, D3DTS_WORLD2, D3DTS_WORLD3
+};
+enum {
+	D3DPT_POINTLIST = 1, D3DPT_LINELIST, D3DPT_LINELOOP, D3DPT_LINESTRIP, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
+	D3DPT_TRIANGLEFAN, D3DPT_QUADLIST, D3DPT_QUADSTRIP, D3DPT_POLYGON
+};
+enum {
+	D3DRTYPE_SURFACE = 1, D3DRTYPE_VOLUME, D3DRTYPE_TEXTURE, D3DRTYPE_VOLUMETEXTURE, D3DRTYPE_CUBETEXTURE,
+	D3DRTYPE_VERTEXBUFFER, D3DRTYPE_INDEXBUFFER
+};
+#define D3DDEVTYPE_HAL 1
+#define D3DBACKBUFFER_TYPE_MONO 0
+#define D3DMULTISAMPLE_NONE 0x11
+#define D3DSWAPEFFECT_DISCARD 1
+#define D3DSWAPEFFECT_FLIP 2
+#define D3DSWAPEFFECT_COPY 3
+#define D3DCREATE_HARDWARE_VERTEXPROCESSING 0x40
+#define D3DUSAGE_RENDERTARGET 1
+#define D3DUSAGE_DEPTHSTENCIL 2
+#define D3DCLEAR_ZBUFFER 0x01
+#define D3DCLEAR_STENCIL 0x02
+#define D3DCLEAR_TARGET  0xF0
+#define D3DTILE_FLAGS_ZBUFFER   0x00000001
+#define D3DTILE_FLAGS_ZCOMPRESS 0x80000000
+#define D3DTILE_FLAGS_Z16BITS   0x00000000
+#define D3DTILE_FLAGS_Z32BITS   0x04000000
+#define D3DDIRTYFLAG_TEXTURE_STATE_0      0x0001
+#define D3DDIRTYFLAG_TEXTURE_STATE        0x000F
+#define D3DDIRTYFLAG_POINTPARAMS          0x0100
+#define D3DDIRTYFLAG_TRANSFORM            0x0200
+#define D3DDIRTYFLAG_TEXTURE_TRANSFORM    0x0400
+#define D3DDIRTYFLAG_COMBINERS            0x0800
+#define D3DDIRTYFLAG_LIGHTS               0x1000
+#define D3DDIRTYFLAG_SPECFOG_COMBINER     0x2000
+#define D3DDIRTYFLAG_SHADER_STAGE_PROGRAM 0x4000
+
+/* ---- DirectSound ---- */
+
+#pragma pack(push, 1)
+typedef struct tWAVEFORMATEX {
+	WORD wFormatTag, nChannels;
+	DWORD nSamplesPerSec, nAvgBytesPerSec;
+	WORD nBlockAlign, wBitsPerSample, cbSize;
+} WAVEFORMATEX, * LPWAVEFORMATEX;
+#pragma pack(pop)
+typedef const WAVEFORMATEX * LPCWAVEFORMATEX;
+#define WAVE_FORMAT_PCM 1
+#define WAVE_FORMAT_XBOX_ADPCM 0x69
+
+typedef struct _DSMIXBINVOLUMEPAIR { DWORD dwMixBin; LONG lVolume; } DSMIXBINVOLUMEPAIR;
+typedef struct _DSMIXBINS { DWORD dwMixBinCount; DSMIXBINVOLUMEPAIR * lpMixBinVolumePairs; } DSMIXBINS;
+typedef struct _DSBUFFERDESC {
+	DWORD dwSize, dwFlags, dwBufferBytes;
+	WAVEFORMATEX * lpwfxFormat;
+	DSMIXBINS * lpMixBins;
+	DWORD dwInputMixBin;
+} DSBUFFERDESC;
+typedef struct _DSCAPS { DWORD dwFree2DBuffers, dwFree3DBuffers, dwFreeBufferSGEs, dwMemoryAllocated; } DSCAPS, * LPDSCAPS;
+typedef struct _DSEFFECTIMAGELOC { DWORD dwI3DL2ReverbIndex, dwCrosstalkIndex; } DSEFFECTIMAGELOC;
+typedef struct _DSEFFECTMAP {
+	LPVOID lpvCodeSegment; DWORD dwCodeSize; LPVOID lpvStateSegment; DWORD dwStateSize;
+	LPVOID lpvYMemorySegment; DWORD dwYMemorySize; LPVOID lpvScratchSegment; DWORD dwScratchSize;
+} DSEFFECTMAP;
+typedef struct _DSEFFECTIMAGEDESC { DWORD dwEffectCount, dwTotalScratchSize; DSEFFECTMAP aEffectMaps[1]; }
+	DSEFFECTIMAGEDESC, * LPDSEFFECTIMAGEDESC;
+typedef struct _DS3DBUFFER {
+	DWORD dwSize; D3DVECTOR vPosition, vVelocity; DWORD dwInsideConeAngle, dwOutsideConeAngle;
+	D3DVECTOR vConeOrientation; LONG lConeOutsideVolume; FLOAT flMinDistance, flMaxDistance; DWORD dwMode;
+	FLOAT flDistanceFactor, flRolloffFactor, flDopplerFactor;
+} DS3DBUFFER;
+typedef struct _DS3DLISTENER {
+	DWORD dwSize; D3DVECTOR vPosition, vVelocity, vOrientFront, vOrientTop;
+	FLOAT flDistanceFactor, flRolloffFactor, flDopplerFactor;
+} DS3DLISTENER;
+typedef struct _DSI3DL2OBSTRUCTION { LONG lHFLevel; FLOAT flLFRatio; } DSI3DL2OBSTRUCTION;
+typedef struct _DSI3DL2OCCLUSION { LONG lHFLevel; FLOAT flLFRatio; } DSI3DL2OCCLUSION;
+typedef struct _DSI3DL2BUFFER {
+	LONG lDirect, lDirectHF, lRoom, lRoomHF; FLOAT flRoomRolloffFactor;
+	DSI3DL2OBSTRUCTION Obstruction; DSI3DL2OCCLUSION Occlusion;
+} DSI3DL2BUFFER;
+typedef struct _DSI3DL2LISTENER {
+	LONG lRoom, lRoomHF; FLOAT flRoomRolloffFactor, flDecayTime, flDecayHFRatio; LONG lReflections;
+	FLOAT flReflectionsDelay; LONG lReverb; FLOAT flReverbDelay, flDiffusion, flDensity, flHFReference;
+} DSI3DL2LISTENER;
+typedef struct _DSLFODESC {
+	DWORD dwLFO, dwDelay, dwDelta; LONG lPitchModulation, lFilterCutOffRange, lAmplitudeModulation;
+} DSLFODESC;
+typedef struct _DSENVELOPEDESC {
+	DWORD dwEG, dwMode, dwDelay, dwAttack, dwHold, dwDecay, dwRelease, dwSustain; LONG lPitchScale, lFilterCutOff;
+} DSENVELOPEDESC;
+typedef struct _DSFILTERDESC { DWORD dwMode, dwQCoefficient, adwCoefficients[4]; } DSFILTERDESC;
+
+typedef const DSEFFECTIMAGELOC * LPCDSEFFECTIMAGELOC;
+typedef const DS3DBUFFER * LPCDS3DBUFFER;
+typedef const DS3DLISTENER * LPCDS3DLISTENER;
+typedef const DSI3DL2BUFFER * LPCDSI3DL2BUFFER;
+typedef const DSI3DL2LISTENER * LPCDSI3DL2LISTENER;
+typedef const DSLFODESC * LPCDSLFODESC;
+typedef const DSENVELOPEDESC * LPCDSENVELOPEDESC;
+typedef const DSFILTERDESC * LPCDSFILTERDESC;
+typedef const DSBUFFERDESC * LPCDSBUFFERDESC;
+typedef const DSMIXBINS * LPCDSMIXBINS;
+typedef struct IDirectSound IDirectSound, * LPDIRECTSOUND;
+typedef struct IDirectSoundBuffer IDirectSoundBuffer, * LPDIRECTSOUNDBUFFER;
+
+/* ---- pads, memory units, saves ---- */
+
+typedef struct _XPP_DEVICE_TYPE { ULONG Reserved[3]; } XPP_DEVICE_TYPE, * PXPP_DEVICE_TYPE;
+typedef struct _XDEVICE_PREALLOC_TYPE { XPP_DEVICE_TYPE * DeviceType; DWORD dwPreallocCount; } XDEVICE_PREALLOC_TYPE;
+typedef struct _XINPUT_POLLING_PARAMETERS {
+	BYTE fAutoPoll : 1, fInterruptOut : 1, ReservedMBZ1 : 6, bInputInterval, bOutputInterval, ReservedMBZ2;
+} XINPUT_POLLING_PARAMETERS;
+typedef struct _XINPUT_GAMEPAD {
+	WORD wButtons; BYTE bAnalogButtons[8]; SHORT sThumbLX, sThumbLY, sThumbRX, sThumbRY;
+} XINPUT_GAMEPAD;
+typedef struct _XINPUT_RUMBLE { WORD wLeftMotorSpeed, wRightMotorSpeed; } XINPUT_RUMBLE;
+#pragma pack(push, 1)
+typedef struct _XINPUT_CAPABILITIES { BYTE SubType; WORD Reserved; XINPUT_GAMEPAD In; XINPUT_RUMBLE Out; } XINPUT_CAPABILITIES;
+#pragma pack(pop)
+typedef struct _XINPUT_STATE { DWORD dwPacketNumber; XINPUT_GAMEPAD Gamepad; } XINPUT_STATE;
+typedef struct _XINPUT_FEEDBACK_HEADER { DWORD dwStatus; HANDLE hEvent; BYTE Reserved[58]; } XINPUT_FEEDBACK_HEADER;
+typedef struct _XINPUT_FEEDBACK { XINPUT_FEEDBACK_HEADER Header; XINPUT_RUMBLE Rumble; } XINPUT_FEEDBACK;
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern XPP_DEVICE_TYPE XDEVICE_TYPE_GAMEPAD_TABLE, XDEVICE_TYPE_MEMORY_UNIT_TABLE;
+#ifdef __cplusplus
+}
+#endif
+#define XDEVICE_TYPE_GAMEPAD (&XDEVICE_TYPE_GAMEPAD_TABLE)
+#define XDEVICE_TYPE_MEMORY_UNIT (&XDEVICE_TYPE_MEMORY_UNIT_TABLE)
+
+typedef struct { BYTE Signature[20]; } XCALCSIG_SIGNATURE, * PXCALCSIG_SIGNATURE;
+typedef struct _LD_LAUNCH_DASHBOARD { DWORD dwReason, dwContext, dwParameter1, dwParameter2; BYTE Reserved[3056]; } LD_LAUNCH_DASHBOARD;
+typedef struct _LAUNCH_DATA { BYTE Data[0xC00]; } LAUNCH_DATA, * PLAUNCH_DATA;
+#define XC_VIDEO_FLAGS_PAL_60Hz 0x00000040
+
+#pragma pack(pop)
+
+#include "xtl_api.h"
+
+/* The XDK's names without the A */
+#define CopyFile CopyFileA
+#define CreateDirectory CreateDirectoryA
+#define CreateEvent CreateEventA
+#define CreateFile CreateFileA
+#define DeleteFile DeleteFileA
+#define FindFirstFile FindFirstFileA
+#define GetDiskFreeSpaceEx GetDiskFreeSpaceExA
+#define OutputDebugString OutputDebugStringA
+#define SetFileAttributes SetFileAttributesA
+#define XGetDiskSectorSize XGetDiskSectorSizeA
+#define XLaunchNewImage XLaunchNewImageA
+#define lstrcat lstrcatA
+#define lstrcmp lstrcmpA
+#define lstrcmpi lstrcmpiA
+#define lstrcpy lstrcpyA
+#define lstrlen lstrlenA
+#define wsprintf wsprintfA
+#define wvsprintf wvsprintfA
+
+#endif

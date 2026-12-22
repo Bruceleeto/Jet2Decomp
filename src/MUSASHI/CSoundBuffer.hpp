@@ -354,10 +354,12 @@ typedef char check_0x15C[MEMBER_OFFSET(CSoundBuffer, listenerBlock) == 0x15C ? 1
 typedef char check_0x1E8[MEMBER_OFFSET(CSoundBuffer, i3dl2Listener) == 0x1E8 ? 1 : -1];
 typedef char check_0x23C[MEMBER_OFFSET(CSoundBuffer, volume) == 0x23C ? 1 : -1];
 typedef char check_0x288[MEMBER_OFFSET(CSoundBuffer, lastPosition) == 0x288 ? 1 : -1];
+#ifdef _MSC_VER   // past the first vector or list, whose size is the library's own
 typedef char check_0x4E4[MEMBER_OFFSET(CSoundBuffer, blocks) == 0x4E4 ? 1 : -1];
 typedef char check_0x50C[MEMBER_OFFSET(CSoundBuffer, effects) == 0x50C ? 1 : -1];
 typedef char check_0x860[MEMBER_OFFSET(CSoundBuffer, mixBinVolumePairs) == 0x860 ? 1 : -1];
 typedef char check_0x960[MEMBER_OFFSET(CSoundBuffer, inner) == 0x960 ? 1 : -1];
+#endif
 typedef char check_Params[sizeof(SoundParameters) == 0x48 ? 1 : -1];
 typedef char check_Effect[sizeof(EffectBlock) == 0x354 ? 1 : -1];
 

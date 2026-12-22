@@ -12,7 +12,7 @@ extern CActMan * g_lpActMan;
 
 // Address: 0x0006F9E0
 // Status: matching
-void main(void) {
+int main(void) {
 	g_lpActMan = new CActMan(NULL, 0);
 	g_lpActMan->Init();
 	g_lpActMan->Idle();

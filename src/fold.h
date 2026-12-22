@@ -7,6 +7,26 @@
    The game's stand-ins are objects of their own, linked ahead of the object they belong to. A library member holds its
    own: its file includes its fold_ header first, which ends with foldend.h. They are compiled for size whatever the
    member's flags, since a function built for speed is padded to 16 bytes and the sort counts the padded size. */
+#ifndef _MSC_VER
+/* only for the original link: nothing in a build by another compiler */
+#define UNUSED(n)
+#define REL(n)
+#define NOP1
+#define NOP2
+#define NOP4
+#define NOP8
+#define NOP16
+#define NOP32
+#define NOP64
+#define NOP128
+#define NOP256
+#define NOP512
+#define END
+#define STOP
+#define RAW(n)
+#define BYTE(b)
+#define FOLD_C
+#else
 #pragma optimize("s", on)
 #ifdef __cplusplus
 #define FOLD_C extern "C"
@@ -29,3 +49,4 @@
 #define STOP }
 #define RAW(n) FOLD_C __declspec(naked) void fold_##n(void) {
 #define BYTE(b) __asm _emit b
+#endif
