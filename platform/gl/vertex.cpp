@@ -26,31 +26,48 @@ UINT TypeSize(BYTE type) {
 	}
 }
 
-void Fetch(const uint8_t * source, BYTE type, float * out) {
-	out[0] = out[1] = out[2] = 0;
-	out[3] = 1;
+// One attribute of count vertices, to four floats each
+void Fetch(const uint8_t * source, UINT stride, BYTE type, UINT count, float (*out)[4]) {
 	int n = std::min(type >> 4, 4);
-	switch (type & 15) {
-	case 0: {
-		DWORD c = *(const DWORD *)source;
-		out[0] = (c >> 16 & 255) / 255.0f;
-		out[1] = (c >> 8 & 255) / 255.0f;
-		out[2] = (c & 255) / 255.0f;
-		out[3] = (c >> 24) / 255.0f;
-		break;
+#define VERTICES for (UINT i = 0; i < count; i++, source += stride)
+	switch (type) {
+	case 0x40:
+		VERTICES {
+			DWORD c = *(const DWORD *)source;
+			out[i][0] = (float)(int)(c >> 16 & 255) * (1 / 255.0f);
+			out[i][1] = (float)(int)(c >> 8 & 255) * (1 / 255.0f);
+			out[i][2] = (float)(int)(c & 255) * (1 / 255.0f);
+			out[i][3] = (float)(int)(c >> 24) * (1 / 255.0f);
+		}
+		return;
+	case 0x12: VERTICES out[i][0] = *(const float *)source, out[i][1] = out[i][2] = 0, out[i][3] = 1; return;
+	case 0x22: VERTICES memcpy(out[i], source, 8), out[i][2] = 0, out[i][3] = 1; return;
+	case 0x32: VERTICES memcpy(out[i], source, 12), out[i][3] = 1; return;
+	case 0x42: VERTICES memcpy(out[i], source, 16); return;
 	}
-	case 1: for (int i = 0; i < n; i++) out[i] = std::max(((const SHORT *)source)[i] / 32767.0f, -1.0f); break;
-	case 5: for (int i = 0; i < n; i++) out[i] = ((const SHORT *)source)[i]; break;
-	case 4: for (int i = 0; i < n; i++) out[i] = source[i] / 255.0f; break;
-	case 2: memcpy(out, source, 4 * n); break;
-	case 6: {
-		int32_t p = *(const int32_t *)source;
-		out[0] = (p << 21 >> 21) / 1023.0f;
-		out[1] = (p << 10 >> 21) / 1023.0f;
-		out[2] = (p >> 22) / 511.0f;
-		break;
+	VERTICES {
+		out[i][0] = out[i][1] = out[i][2] = 0;
+		out[i][3] = 1;
+		switch (type & 15) {
+		case 1: for (int k = 0; k < n; k++) out[i][k] = std::max(((const SHORT *)source)[k] / 32767.0f, -1.0f); break;
+		case 5: for (int k = 0; k < n; k++) out[i][k] = ((const SHORT *)source)[k]; break;
+		case 4: for (int k = 0; k < n; k++) out[i][k] = source[k] / 255.0f; break;
+		case 6: {
+			int32_t packed = *(const int32_t *)source;
+			out[i][0] = (packed << 21 >> 21) / 1023.0f;
+			out[i][1] = (packed << 10 >> 21) / 1023.0f;
+			out[i][2] = (packed >> 22) / 511.0f;
+			break;
+		}
+		}
 	}
-	}
+#undef VERTICES
+}
+
+// floorf without the call
+inline float Floor(float x) {
+	float whole = (float)(int)x;
+	return whole > x ? whole - 1 : whole;
 }
 
 // What a register holds that the vertex does not have
@@ -90,6 +107,7 @@ struct VertexProgram {
 	VertexLayout layout;
 	std::vector<Op> ops;
 	std::vector<uint8_t> used;   // the constants read by number
+	uint32_t inputs;             // the registers read
 };
 
 VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
@@ -139,6 +157,7 @@ VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 		op.out = Field(in[3], 3, 8) & 15;
 		for (const Source * s : { &op.a, &op.b, &op.c })
 			if (s->kind == 3 && !s->relative) used[s->index] = true;
+			else if (s->kind == 2) program->inputs |= 1 << s->index;
 		program->ops.push_back(op);
 		if (Field(in[3], 0, 1)) break;
 	}
@@ -202,7 +221,7 @@ struct Machine {
 			}
 			case 13: {
 				const float * a = Read(op.a, 0, sa[0]);
-				EACH a0[i] = (int)floorf(a[i] + 0.001f);
+				EACH a0[i] = (int)Floor(a[i] + 0.001f);
 				break;
 			}
 			default:
@@ -232,10 +251,10 @@ struct Machine {
 				switch (op.ilu) {
 				case 2: case 3: EACH l[0][i] = x[i] == 0 ? 1.884467e19f : 1 / x[i]; L[1] = L[2] = L[3] = l[0]; break;
 				case 4: EACH l[0][i] = x[i] == 0 ? 1.884467e19f : 1 / sqrtf(fabsf(x[i])); L[1] = L[2] = L[3] = l[0]; break;
-				case 5: EACH l[0][i] = exp2f(floorf(x[i])), l[1][i] = x[i] - floorf(x[i]), l[2][i] = exp2f(x[i]), l[3][i] = 1; break;
+				case 5: EACH l[0][i] = exp2f(Floor(x[i])), l[1][i] = x[i] - Floor(x[i]), l[2][i] = exp2f(x[i]), l[3][i] = 1; break;
 				case 6:
 					EACH {
-						float a = std::max(fabsf(x[i]), 1e-37f), e = floorf(log2f(a));
+						float a = std::max(fabsf(x[i]), 1e-37f), e = Floor(log2f(a));
 						l[0][i] = e, l[1][i] = a / exp2f(e), l[2][i] = log2f(a), l[3][i] = 1;
 					}
 					break;
@@ -265,7 +284,7 @@ struct Machine {
 
 float Saturate(float x) { return x > 0 ? x < 1 ? x : 1 : 0; }
 
-void RunProgram(const VertexProgram & program, const VertexStream * streams, UINT first, UINT count, Shaded * out) {
+void RunProgram(const VertexProgram & program, const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
 	static Machine machine;
 	const VertexState & s = g_vertexState;
 	const D3DVIEWPORT8 & view = s.viewport;
@@ -281,17 +300,15 @@ void RunProgram(const VertexProgram & program, const VertexStream * streams, UIN
 	for (UINT done = 0; done < count; done += N, out += N) {
 		int n = std::min(count - done, (UINT)N);
 		for (int reg = 0; reg < 16; reg++) {
+			if (!(program.inputs >> reg & 1)) continue;
 			const auto & slot = program.layout.slot[reg];
-			bool present = program.layout.present >> reg & 1 && streams[slot.stream].data;
-			for (int i = 0; i < N; i++) {
-				float value[4];
-				const float * from = Missing(reg);
-				if (present && i < n) {
-					const VertexStream & stream = streams[slot.stream];
-					Fetch(stream.data + (first + done + i) * stream.stride + slot.offset, slot.type, value);
-					from = value;
-				}
-				for (int k = 0; k < 4; k++) machine.v[reg][k][i] = from[k];
+			const VertexStream & stream = streams[slot.stream];
+			if (program.layout.present >> reg & 1 && stream.data) {
+				float column[N][4] = {};
+				Fetch(stream.data + (first + done) * stream.stride + slot.offset, stream.stride, slot.type, n, column);
+				for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = column[i][k];
+			} else {
+				for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = Missing(reg)[k];
 			}
 		}
 		memset(machine.r, 0, sizeof machine.r);
@@ -311,9 +328,11 @@ void RunProgram(const VertexProgram & program, const VertexStream * streams, UIN
 			for (int k = 0; k < 4; k++) {
 				v.diffuse[k] = Saturate(machine.o[3][k][i]);
 				v.specular[k] = Saturate(machine.o[4][k][i]);
-				for (int t = 0; t < 4; t++) v.uv[t][k] = machine.o[9 + t][k][i];
+				
 			}
 			v.fog = machine.o[5][0][i];
+			for (int t = 0; t < 4; t++)
+				if (stages >> t & 1) for (int k = 0; k < 4; k++) v.uv[t][k] = machine.o[9 + t][k][i];
 		}
 	}
 }
@@ -327,7 +346,7 @@ void Multiply(const D3DMATRIX & a, const D3DMATRIX & b, D3DMATRIX * out) {
 			r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + a.m[i][3] * b.m[3][j];
 	*out = r;
 }
-void Transform(const float * v, const D3DMATRIX & m, float * out) {
+inline __attribute__((always_inline)) void Transform(const float * v, const D3DMATRIX & m, float * out) {
 	for (int j = 0; j < 4; j++) out[j] = v[0] * m.m[0][j] + v[1] * m.m[1][j] + v[2] * m.m[2][j] + v[3] * m.m[3][j];
 }
 void Rotate(const float * v, const float m[3][3], float * out) {
@@ -355,7 +374,7 @@ struct Light {
 	float diffuse[4], specular[4], ambient[4], position[4], direction[3], range, attenuation[3];
 };
 
-void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream * streams, UINT first, UINT count, Shaded * out) {
+void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
 	const VertexState & s = g_vertexState;
 	const DWORD * rs = g_renderStates;
 	const D3DVIEWPORT8 & view = s.viewport;
@@ -392,21 +411,38 @@ void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream 
 	bool fog = rs[D3DRS_FOGENABLE] != 0;
 	float fogStart = *(const float *)&rs[D3DRS_FOGSTART], fogEnd = *(const float *)&rs[D3DRS_FOGEND];
 	float fogDensity = *(const float *)&rs[D3DRS_FOGDENSITY];
-	auto material = [&](DWORD source, const D3DCOLORVALUE & own, const float v[16][4]) -> const float * {
+	auto material = [&](DWORD source, const D3DCOLORVALUE & own, const float * const * v) -> const float * {
 		if (rs[D3DRS_COLORVERTEX] && (source == 1 || source == 2) && layout.present >> (2 + source) & 1) return v[2 + source];
 		return &own.r;
 	};
 
+	UINT reads = 1 | 1 << 3 | 1 << 4;
+	bool normalled = lighting, eyed = lighting || fog;
+	for (int stage = 0; stage < 4; stage++) {
+		if (!(stages >> stage & 1)) continue;
+		DWORD select = g_stageStates[stage][D3DTSS_TEXCOORDINDEX];
+		reads |= 1 << (9 + (select & 3));
+		if (select >> 16 & 7) normalled = eyed = true;
+	}
+	if (normalled) reads |= 1 << 2;
+	const UINT BATCH = 32;
+	static float columns[13][BATCH][4];
+	for (int reg = 0; reg < 13; reg++)
+		if (reads >> reg & 1 && !(layout.present >> reg & 1 && streams[layout.slot[reg].stream].data))
+			for (UINT i = 0; i < BATCH; i++) memcpy(columns[reg][i], Missing(reg), 16);
+
 	for (UINT n = 0; n < count; n++, out++) {
-		float v[16][4];
-		for (int reg = 0; reg < 13; reg++) {
-			if (reg > 4 && reg < 9) continue;
-			const auto & slot = layout.slot[reg];
-			if (layout.present >> reg & 1 && streams[slot.stream].data)
-				Fetch(streams[slot.stream].data + (first + n) * streams[slot.stream].stride + slot.offset, slot.type, v[reg]);
-			else
-				memcpy(v[reg], Missing(reg), 16);
+		UINT at32 = n % BATCH;
+		if (!at32) {
+			for (int reg = 0; reg < 13; reg++) {
+				const auto & slot = layout.slot[reg];
+				const VertexStream & stream = streams[slot.stream];
+				if (reads & layout.present & 1 << reg && stream.data)
+					Fetch(stream.data + (first + n) * stream.stride + slot.offset, stream.stride, slot.type, std::min(BATCH, count - n), columns[reg]);
+			}
 		}
+		const float * v[13];
+		for (int reg = 0; reg < 13; reg++) v[reg] = columns[reg][at32];
 		float eye[4] = { 0, 0, 1, 1 }, normal[3] = { 0, 0, 1 };
 		memcpy(out->diffuse, v[3], 16);
 		memcpy(out->specular, v[4], 16);
@@ -420,9 +456,11 @@ void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream 
 		} else {
 			float at[4] = { v[0][0], v[0][1], v[0][2], 1 }, clip[4];
 			Transform(at, all, clip);
-			Transform(at, worldView, eye);
-			Rotate(v[2], normals, normal);
-			if (rs[D3DRS_NORMALIZENORMALS]) Normalize(normal);
+			if (eyed) Transform(at, worldView, eye);
+			if (normalled) {
+				Rotate(v[2], normals, normal);
+				if (rs[D3DRS_NORMALIZENORMALS]) Normalize(normal);
+			}
 			float w = clip[3];
 			out->position[0] = (clip[0] * view.Width + w * (2 * view.X + view.Width)) / s.targetWidth - w;
 			out->position[1] = w - (w * (2 * view.Y + view.Height) - clip[1] * view.Height) / s.targetHeight;
@@ -483,6 +521,7 @@ void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream 
 			}
 		}
 		for (int stage = 0; stage < 4; stage++) {
+			if (!(stages >> stage & 1)) continue;
 			DWORD select = g_stageStates[stage][D3DTSS_TEXCOORDINDEX], flags = g_stageStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
 			float t[4];
 			memcpy(t, v[9 + (select & 3)], 16);
@@ -542,7 +581,7 @@ void LayoutOfFormat(DWORD format, VertexLayout * layout) {
 }
 
 void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
-                   const VertexStream * streams, UINT first, UINT count, Shaded * out) {
-	if (program) RunProgram(*program, streams, first, count, out);
-	else RunFixed(*layout, transformed, streams, first, count, out);
+                   const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
+	if (program) RunProgram(*program, streams, first, count, stages, out);
+	else RunFixed(*layout, transformed, streams, first, count, stages, out);
 }

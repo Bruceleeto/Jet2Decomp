@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <unordered_map>
@@ -30,9 +31,11 @@ struct Texture {
 	UINT levels;
 	float width, height;        // of a linear one, whose coordinates count texels; else 1
 	Target target;
+	DWORD sampling[4];          // the wrap and filter states it was last drawn with
 };
 
 SDL_Window * s_window;
+UINT s_draws, s_drawn;        // for JSRF_TIMES
 UINT s_width, s_height;
 GLuint s_screenColour;
 Target s_screen;
@@ -171,7 +174,9 @@ void MakeTarget(Target & target, GLuint colour, UINT width, UINT height) {
 	if (status != GL_FRAMEBUFFER_COMPLETE) PlatformLog("render: a %ux%u target is incomplete (%x)\n", width, height, status);
 }
 
+void ForgetState();
 void UseTarget(Target * target) {
+	ForgetState();
 	s_target = target;
 	glBindFramebuffer(GL_FRAMEBUFFER, target->frame);
 	glViewport(0, 0, target->width, target->height);
@@ -394,48 +399,81 @@ void StagePasses(std::vector<Pass> & passes) {
 
 // ---- drawing ----
 
+// Most draws have the states of the one before. Whatever else changes GL's own calls ForgetState.
+int s_lastEnvironment;
+float s_lastBias, s_lastScale[2];
+DWORD s_lastState[32];
+void ForgetState() {
+	s_lastEnvironment = -1;
+	s_lastBias = -1e9f;
+	s_lastScale[0] = -1;
+	s_lastState[0] = ~0u;
+}
+
 void Enable(GLenum what, bool on) {
 	if (on) glEnable(what);
 	else glDisable(what);
 }
 
 void Environment(const Pass & p) {
-	if (p.stage < 0) {
-		glDisable(GL_TEXTURE_2D);
-		return;
+	int environment = p.stage < 0 ? 0 : 1 | p.rgb << 1 | p.alpha << 3 | p.scale << 5;
+	if (environment != s_lastEnvironment) {
+		s_lastEnvironment = environment;
+		if (!environment) {
+			glDisable(GL_TEXTURE_2D);
+			return;
+		}
+		glEnable(GL_TEXTURE_2D);
+		static const GLenum rgb[4] = { GL_REPLACE, GL_REPLACE, GL_MODULATE, GL_INTERPOLATE }, alpha[3] = { GL_REPLACE, GL_REPLACE, GL_MODULATE };
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, rgb[p.rgb]);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, p.rgb == SOURCE_COLOUR ? GL_PRIMARY_COLOR : GL_TEXTURE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, GL_PRIMARY_COLOR);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SRC2_RGB, GL_TEXTURE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND2_RGB, GL_SRC_ALPHA);
+		glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, p.scale);
+		glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, alpha[p.alpha]);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_ALPHA, p.alpha == SOURCE_COLOUR ? GL_PRIMARY_COLOR : GL_TEXTURE);
+		glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_ALPHA, GL_PRIMARY_COLOR);
 	}
-	glEnable(GL_TEXTURE_2D);
-	static const GLenum rgb[4] = { GL_REPLACE, GL_REPLACE, GL_MODULATE, GL_INTERPOLATE }, alpha[3] = { GL_REPLACE, GL_REPLACE, GL_MODULATE };
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, rgb[p.rgb]);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_RGB, p.rgb == SOURCE_COLOUR ? GL_PRIMARY_COLOR : GL_TEXTURE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_RGB, GL_PRIMARY_COLOR);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SRC2_RGB, GL_TEXTURE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND2_RGB, GL_SRC_ALPHA);
-	glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, p.scale);
-	glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, alpha[p.alpha]);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SRC0_ALPHA, p.alpha == SOURCE_COLOUR ? GL_PRIMARY_COLOR : GL_TEXTURE);
-	glTexEnvi(GL_TEXTURE_ENV, GL_SRC1_ALPHA, GL_PRIMARY_COLOR);
+	if (!environment) return;
 
 	Texture & texture = Use(s_bound[p.stage]);
 	const DWORD * t = g_stageStates[p.stage];
-	static const GLenum wraps[6] = { GL_REPEAT, GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_BORDER, GL_CLAMP_TO_EDGE };
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wraps[std::min(t[D3DTSS_ADDRESSU], (DWORD)5)]);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wraps[std::min(t[D3DTSS_ADDRESSV], (DWORD)5)]);
-	bool smooth = t[D3DTSS_MINFILTER] != D3DTEXF_POINT;
-	GLenum small = smooth ? GL_LINEAR : GL_NEAREST;
-	if (texture.levels > 1 && t[D3DTSS_MIPFILTER] == D3DTEXF_POINT) small = smooth ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
-	if (texture.levels > 1 && t[D3DTSS_MIPFILTER] >= D3DTEXF_LINEAR) small = smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, small);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, t[D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR);
-	glTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, *(const float *)&t[D3DTSS_MIPMAPLODBIAS]);
-	glMatrixMode(GL_TEXTURE);
-	glLoadIdentity();
-	if (texture.width != 1 || texture.height != 1) glScalef(1 / texture.width, 1 / texture.height, 1);
+	DWORD sampling[4] = { t[D3DTSS_ADDRESSU] | t[D3DTSS_ADDRESSV] << 8, t[D3DTSS_MINFILTER] | t[D3DTSS_MAGFILTER] << 8, t[D3DTSS_MIPFILTER], 1 };
+	if (memcmp(sampling, texture.sampling, sizeof sampling)) {
+		memcpy(texture.sampling, sampling, sizeof sampling);
+		static const GLenum wraps[6] = { GL_REPEAT, GL_REPEAT, GL_MIRRORED_REPEAT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_BORDER, GL_CLAMP_TO_EDGE };
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wraps[std::min(t[D3DTSS_ADDRESSU], (DWORD)5)]);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wraps[std::min(t[D3DTSS_ADDRESSV], (DWORD)5)]);
+		bool smooth = t[D3DTSS_MINFILTER] != D3DTEXF_POINT;
+		GLenum small = smooth ? GL_LINEAR : GL_NEAREST;
+		if (texture.levels > 1 && t[D3DTSS_MIPFILTER] == D3DTEXF_POINT) small = smooth ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+		if (texture.levels > 1 && t[D3DTSS_MIPFILTER] >= D3DTEXF_LINEAR) small = smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, small);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, t[D3DTSS_MAGFILTER] == D3DTEXF_POINT ? GL_NEAREST : GL_LINEAR);
+	}
+	float bias = *(const float *)&t[D3DTSS_MIPMAPLODBIAS];
+	if (bias != s_lastBias) glTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, s_lastBias = bias);
+	if (texture.width != s_lastScale[0] || texture.height != s_lastScale[1]) {
+		glMatrixMode(GL_TEXTURE);
+		glLoadIdentity();
+		glScalef(1 / texture.width, 1 / texture.height, 1);
+		s_lastScale[0] = texture.width;
+		s_lastScale[1] = texture.height;
+	}
 }
 
 void DrawState(const Pass & p, bool later) {
 	const DWORD * rs = g_renderStates;
+	static const BYTE read[] = { D3DRS_ALPHABLENDENABLE, D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ZFUNC, D3DRS_ALPHATESTENABLE, D3DRS_ALPHAREF,
+		D3DRS_ALPHAFUNC, D3DRS_BLENDOP, D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_COLORWRITEENABLE, D3DRS_CULLMODE, D3DRS_SHADEMODE,
+		D3DRS_FILLMODE, D3DRS_ZBIAS, D3DRS_STENCILENABLE, D3DRS_STENCILFUNC, D3DRS_STENCILREF, D3DRS_STENCILMASK, D3DRS_STENCILFAIL,
+		D3DRS_STENCILZFAIL, D3DRS_STENCILPASS, D3DRS_STENCILWRITEMASK, D3DRS_FOGENABLE, D3DRS_FOGCOLOR };
+	DWORD state[32] = { (DWORD)(p.blend | later << 4 | Flipped() << 5), g_stageStates[0][D3DTSS_ALPHAKILL] };
+	for (size_t i = 0; i < sizeof read; i++) state[2 + i] = rs[read[i]];
+	if (!memcmp(state, s_lastState, sizeof state)) return;
+	memcpy(s_lastState, state, sizeof state);
 	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0, depth = rs[D3DRS_ZENABLE] != 0, writes = rs[D3DRS_ZWRITEENABLE] != 0;
 	Enable(GL_DEPTH_TEST, depth);
 	// a later pass goes where the first one did
@@ -498,11 +536,21 @@ void Draw(GLenum mode, UINT count, const VertexStream * streams, const WORD * in
 		for (UINT i = 0; i < count; i++) low = std::min(low, (UINT)indices[i]), high = std::max(high, (UINT)indices[i]);
 	}
 	UINT used = high - low + 1;
-	shaded.resize(used);
-	ShadeVertices(program, &s_formatLayout, transformed, streams, low, used, shaded.data());
-
+	s_draws++;
+	s_drawn += used;
 	const DWORD * rs = g_renderStates;
 	bool sprites = mode == GL_POINTS && rs[D3DRS_POINTSPRITEENABLE];
+	passes.clear();
+	if (s_pixelProgram) ProgramPasses(passes);
+	else StagePasses(passes);
+	if (sprites && s_bound[3]) passes.assign(1, MakePass(3, SOURCE_PRODUCT, SOURCE_PRODUCT, BLEND_DRAW, DIFFUSE, { 1, 1 }));
+	for (Pass & p : passes)
+		if (p.stage >= 0 && !s_bound[p.stage]) p.stage = -1, p.rgb = p.alpha = SOURCE_COLOUR;
+	UINT stages = 0;
+	for (const Pass & p : passes)
+		if (p.stage >= 0) stages |= 1 << p.stage;
+	if (shaded.size() < used) shaded.resize(used);
+	ShadeVertices(program, &s_formatLayout, transformed, streams, low, used, stages, shaded.data());
 	if (sprites) {
 		// a square about each point, with the texture of the last stage
 		std::vector<Shaded> corners;
@@ -534,16 +582,9 @@ void Draw(GLenum mode, UINT count, const VertexStream * streams, const WORD * in
 		indices = own.data();
 	}
 
-	passes.clear();
-	if (s_pixelProgram) ProgramPasses(passes);
-	else StagePasses(passes);
-	if (sprites && s_bound[3]) passes.assign(1, MakePass(3, SOURCE_PRODUCT, SOURCE_PRODUCT, BLEND_DRAW, DIFFUSE, { 1, 1 }));
-	for (Pass & p : passes)
-		if (p.stage >= 0 && !s_bound[p.stage]) p.stage = -1, p.rgb = p.alpha = SOURCE_COLOUR;
-
 	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0, shine = rs[D3DRS_SPECULARENABLE] != 0;
 	float upright = Flipped() ? -1 : 1;
-	vertices.resize(used);
+	if (vertices.size() < used) vertices.resize(used);
 	const BYTE * at = (const BYTE *)vertices.data();
 	glVertexPointer(4, GL_FLOAT, sizeof(GLVertex), at + offsetof(GLVertex, position));
 	glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(GLVertex), at + offsetof(GLVertex, colour));
@@ -730,12 +771,35 @@ void RenderStart(UINT width, UINT height) {
 	glHint(GL_PERSPECTIVE_CORRECTION_HINT, GL_NICEST);
 }
 
+// JSRF_TIMES=1: once a second, frames, the milliseconds of the thread's own processor time in a frame, draws and vertices
+static void Times(double worked) {
+	static double since, work;
+	static UINT frames;
+	work += worked;
+	frames++;
+	double now = SDL_GetTicks() / 1000.0;
+	if (now - since < 1) return;
+	PlatformLog("render: %.0f frames, %.1f ms each, %u draws, %u vertices\n", frames / (now - since), work * 1000 / frames, s_draws / frames, s_drawn / frames);
+	since = now;
+	work = frames = s_draws = s_drawn = 0;
+}
+
 void RenderSwap(DWORD flags) {
+	static const bool times = getenv("JSRF_TIMES") != NULL;
+	if (times && flags != 2) {
+		static double last;
+		timespec now;
+		clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+		double used = now.tv_sec + now.tv_nsec / 1e9;
+		Times(used - last);
+		last = used;
+	}
 	if (flags != 4) Present();
 	if (flags != 2) PlatformEndFrame();
 }
 
 void RenderClear(DWORD flags, D3DCOLOR colour, float z, DWORD stencil) {
+	ForgetState();
 	GLbitfield bits = 0;
 	if (flags & 0xF0) bits |= GL_COLOR_BUFFER_BIT;
 	if (flags & 1) bits |= GL_DEPTH_BUFFER_BIT;

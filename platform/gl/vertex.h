@@ -34,7 +34,7 @@ VertexProgram * MakeVertexProgram(const DWORD * declaration, const DWORD * code)
 void FreeVertexProgram(VertexProgram * program);
 void LayoutOfFormat(DWORD format, VertexLayout * layout);
 
-/* The vertices from first on; program NULL: the fixed pipeline, whose format has positions already transformed or not */
+/* The vertices from first on, with the texture coordinates of the stages in the mask; program NULL: the fixed pipeline, whose format has positions already transformed or not */
 void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
-                   const VertexStream * streams, UINT first, UINT count, Shaded * out);
+                   const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out);
 #endif
