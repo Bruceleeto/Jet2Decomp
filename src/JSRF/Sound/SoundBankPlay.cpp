@@ -241,7 +241,7 @@ UINT CTrtSoundXbox::StartSoundCopy(UINT id, UINT index, int copy, D3DVECTOR * po
 	}
 	g_soundCOM_MAYBE->SetSoundVolumeRange(id, sound, -10000, volume);
 	if (id < 100) {
-		if ((g_bankRecordTables[id][index].flags & 0x10000) == 0) {
+		if (((id < 57 ? g_bankRecordTables[id] : g_highBankRecords)[index].flags & 0x10000) == 0) {
 			this->StartPosition3D(id << 16 | index, position);
 		}
 	} else {

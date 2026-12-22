@@ -102,6 +102,7 @@ void ADXT_StopWithoutLsc(ADXT adxt)
 // Symbol: _ADXT_Stop
 void ADXT_Stop(ADXT adxt)
 {
+	ADXCRS_Lock();
 	if (adxt->stm != 0) {
 		ADXSTM_Stop(adxt->stm);
 		ADXSTM_Close(adxt->stm);
@@ -115,6 +116,7 @@ void ADXT_Stop(ADXT adxt)
 			adxt->sji->vtbl->Reset(adxt->sji);
 	}
 	ADXT_StopWithoutLsc(adxt);
+	ADXCRS_Unlock();
 }
 
 // Address: 0x0013A720
@@ -292,6 +294,7 @@ void ADXT_Destroy(ADXT adxt)
 		return;
 	if (adxt_detach_func_MAYBE != 0)
 		adxt_detach_func_MAYBE(adxt);
+	ADXCRS_Lock();
 	if (adxt->used == 1)
 		ADXT_Stop(adxt);
 	if (adxt->rna != 0)
@@ -302,7 +305,6 @@ void ADXT_Destroy(ADXT adxt)
 		ADXSTM_Close(adxt->stm);
 	if (adxt->lsc != 0)
 		LSC_Destroy(adxt->lsc);
-	ADXCRS_Lock();
 	if (adxt->sjf != 0)
 		adxt->sjf->vtbl->Destroy(adxt->sjf);
 	for (i = 0; i < adxt->maxnch; i++) {

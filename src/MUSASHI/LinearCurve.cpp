@@ -229,7 +229,8 @@ void __stdcall CCubicCurve::GetPoint(D3DVECTOR4 * out, float t) {
 			CopyLastKey((float *)out, this->keys);
 		}
 	} else {
-		CopyVector16((float *)out, (const float *)this->keys);
+		static const __declspec(align(16)) float origin[4] = { 0 };
+		CopyVector16((float *)out, origin);
 	}
 }
 

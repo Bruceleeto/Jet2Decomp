@@ -2561,7 +2561,7 @@ BOOL CSysColiManager::TraceSweptSphere(CollisionQueryResults * candidates, D3DVE
 				} else {
 					if (IsInTriangle((float *)plane, (float *)&hit)) {
 						D3DVECTOR delta;
-						vDiff(&delta, (D3DVECTOR *)&to, &hit);
+						vDiff(&delta, to, &hit);
 						if (vDot(&delta, (D3DVECTOR *)&plane->normal) < 0.0f) {
 							depths[0] = dTo + radius;
 						} else {
@@ -2685,7 +2685,7 @@ stageHit:
 				if (IntersectLinePlane((float *)&hit, (float *)&line, (float *)plane) && IsPointBetween((float *)&line, (float *)&hit)) {
 					if (IsInTriangle((float *)plane, (float *)&hit)) {
 						D3DVECTOR delta;
-						vDiff(&delta, (D3DVECTOR *)&to, &hit);
+						vDiff(&delta, to, &hit);
 						if (vDot(&delta, (D3DVECTOR *)&plane->normal) < 0.0f) {
 							depths[0] = dTo + radius;
 						} else {

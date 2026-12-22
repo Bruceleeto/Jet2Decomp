@@ -124,7 +124,7 @@ ULONG __stdcall CSoundBuffer::Release() {
 // left in its stack slot, which is the dead argument slot of the object (a non-negative
 // pointer, so the sign tests of the callers still pass).
 HRESULT __stdcall CSoundBuffer::GetVolumeFraction(int * out) {
-	HRESULT hr;
+	HRESULT hr = S_OK;
 	if (this->directSoundBuffer != NULL) {
 		int fraction;
 		int level = this->volume;
@@ -152,7 +152,7 @@ HRESULT __stdcall CSoundBuffer::GetVolumeFraction(int * out) {
 // Status: matching
 // The frequency set last. Same defect as 0x0016B840: the result is not set on success.
 HRESULT __stdcall CSoundBuffer::GetFrequency(DWORD * out) {
-	HRESULT hr;
+	HRESULT hr = S_OK;
 	if (this->directSoundBuffer != NULL) {
 		if (out != NULL) {
 			*out = this->frequency;

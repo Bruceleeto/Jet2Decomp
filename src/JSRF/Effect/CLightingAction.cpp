@@ -61,7 +61,7 @@ void CLightingAction::DrawListDefault(unsigned phase) {
 // Status: matching
 // Symbol: ?setColour@CLightingAction@@QAEXK@Z
 // The link folds the menu cursor's state setter (CGridCursor, the same store at 0x44) into this body.
-inline void CLightingAction::setColour(D3DCOLOR col) {
+void CLightingAction::setColour(D3DCOLOR col) {
 	this->colour = col;
 }
 

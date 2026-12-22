@@ -34,12 +34,13 @@ void wxCrsUnlock(void)
 // Address: 0x001437B0
 // Status: matching
 // Releases the lock until the current thread priority leaves 15; returns the
-// number of unlocks, which wxCrsRestoreLock undoes. The test of the unsigned n is always
-// true (the original's own defect): it is what keeps the loop from being rotated.
+// number of unlocks, which wxCrsRestoreLock undoes. It stops too when this thread does not hold the lock.
+extern Sint32 adxm_lock_level;
+extern volatile unsigned int adxm_lock_owner;
 Sint32 wxCrsForceUnlock(void)
 {
 	Uint32 n;
-	for (n = 0; n >= 0; n++) {
+	for (n = 0; adxm_lock_level > 0 && adxm_lock_owner == GetCurrentThreadId(); n++) {
 		if (GetThreadPriority(GetCurrentThread()) != 15)
 			break;
 		SVM_Unlock();

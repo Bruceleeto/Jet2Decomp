@@ -366,6 +366,7 @@ HANDLE wxCiOpen_child(const char *fname)
 	else
 		hf = CreateFile(fname, 0x80000000, 1, 0, 3, 0x10000000, 0);
 	if (hf == (HANDLE)-1) {
+		wxCrsRestoreLock(level);
 		wsprintf(wxci_err_str, "E0092911:can not open '%s'.(wxCiOpen)", fname);
 		if (wxg_ci_err_func != 0)
 			wxg_ci_err_func(wxg_ci_err_obj, wxci_err_str, 0);
@@ -386,6 +387,7 @@ Uint32 wxci_filesize_lower(const char *fname)
 	level = wxCrsForceUnlock();
 	hf = FindFirstFile(fname, &fd);
 	if (hf == (HANDLE)-1) {
+		wxCrsRestoreLock(level);
 		wsprintf(wxci_err_str, "E0040201:can not open '%s'.(wxCiGetFileSize)", fname);
 		if (wxg_ci_err_func != 0)
 			wxg_ci_err_func(wxg_ci_err_obj, wxci_err_str, 0);

@@ -574,7 +574,7 @@ void CPlayer::EndCombo() {
 }
 
 // Address: 0x0020E6F8
-int comboMultipliers[8][2] = { { 1, 1 }, { 2, 2 }, { 4, 4 }, { 8, 8 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 } };
+int comboMultipliers[9][2] = { { 1, 1 }, { 2, 2 }, { 4, 4 }, { 8, 8 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 }, { 8, 0x10 } };
 
 // Address: 0x0020E738
 DWORD g_cappedComboMultipliers_MAYBE[2] = {

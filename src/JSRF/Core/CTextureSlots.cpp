@@ -89,7 +89,7 @@ int CTextureSlots::getTexIndex(UINT key) {
 	}
 	for (TextureSlot * node = this->buckets[key & 0xFF]; node != NULL; node = node->next) {
 		if (node->key == key) {
-			return node->slot;
+			return node->slot < 500 ? node->slot : -1;
 		}
 	}
 	return -1;
@@ -330,8 +330,10 @@ void CTextureSlots::ReleaseTexture(UINT key) {
 					this->bucketTails[key & 0xFF] = node->prev;
 				}
 				this->Free(node);
-				this->slotUsed[node->slot] = FALSE;
-				g_pMGameGLInterface->freeOneOrAllOfSomeTextureArray(node->slot);
+				if (node->slot < 500) {
+					this->slotUsed[node->slot] = FALSE;
+					g_pMGameGLInterface->freeOneOrAllOfSomeTextureArray(node->slot);
+				}
 			}
 			this->freeCount++;
 			return;

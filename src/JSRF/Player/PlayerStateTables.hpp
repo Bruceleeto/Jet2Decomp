@@ -61,7 +61,7 @@ extern UINT g_partModel0Variants_MAYBE[4];
 extern UINT g_partModel1Variants_MAYBE[4];
 extern UINT g_partModel2Variants_MAYBE[4];
 extern UINT g_comboStartAnimations_MAYBE[6];
-extern UINT g_comboSideAnimations_MAYBE[6];
+extern UINT g_comboSideAnimations_MAYBE[12];
 extern UINT g_mirroredComboAnimations_MAYBE[6];
 extern UINT g_comboFollowAnimations_MAYBE[6];
 extern UINT g_jumpTrickAnimations[4];

@@ -492,7 +492,7 @@ void FileManager::ParsePlayerDat(void * charDatBuf, LoadedCharacter * character)
 						do {
 							if (e->size != 0) {
 								void * data = (BYTE *)section + e->offset;
-								character->textureKeys[character->textureCount++] = g_textureSlots.ParseTexture(data);
+								if (character->textureCount < 10) character->textureKeys[character->textureCount++] = g_textureSlots.ParseTexture(data);
 							}
 							e = (FileSectionEntry *)((BYTE *)section + e->next);
 							j++;
@@ -1048,6 +1048,7 @@ BOOL FileManager::readPlayer() {
 		}
 		this->ParsePlayerDat(this->currentPlayerTempFileBuf, this->pendingCharacter);
 		VirtualFree(this->currentPlayerTempFileBuf, 0, MEM_RELEASE);
+		this->currentPlayerTempFileBuf = NULL;
 		this->nextCurrentCharReadSwitch = eREADPLAYERPROGRESS_READPCMN;
 	case eREADPLAYERPROGRESS_READPCMN:
 		if (this->commonSoundUsers > 0) {

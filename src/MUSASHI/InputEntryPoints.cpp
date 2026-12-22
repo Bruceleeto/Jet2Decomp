@@ -203,3 +203,5 @@ extern const DIDataFormat g_joystickDataFormat;
 // Address: 0x001E2188
 const DIDataFormat g_joystickDataFormat = { 0x18, 0x10, 1, 0x50, 0x11, g_joystickObjectFormats };
 
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CInputClassFactory)

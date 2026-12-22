@@ -51,7 +51,8 @@ void BindEffectSprites(EffectRecord * records, FileSection * file) {
 // Status: matching
 // Uses a shared path buffer and selects the binary or data suffix.
 char * EffectFilePath(int id, int kind) {
-	strcpy(g_effectPathBuffer, g_effectPaths[id]);
+	extern char * g_effectPathPtcl00_MAYBE[1];
+	strcpy(g_effectPathBuffer, id == 25 ? g_effectPathPtcl00_MAYBE[0] : g_effectPaths[id]);
 	if (kind == 0) strcat(g_effectPathBuffer, ".dat");
 	else strcat(g_effectPathBuffer, ".bin");
 	return g_effectPathBuffer;
@@ -154,7 +155,7 @@ void RetainEffectBin(int id, void ** buf) {
 // Releases the shared records of effect file id once their last reference is
 // dropped, and the file's own buffers, and tells the effect manager (action 0xE8).
 void ReleaseEffects(int id) {
-	if (!g_effectFileStates[id].loaded) return;
+	if (id < 0 || !g_effectFileStates[id].loaded) return;
 	int index;
 	UINT i = 0;
 	for (index = g_effectRecordIds[id][0]; index >= 0; index = g_effectRecordIds[id][++i]) {

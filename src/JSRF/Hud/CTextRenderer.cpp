@@ -500,7 +500,7 @@ int CTextRenderer::FindGlyphInRange(int kind, WORD code) {
 // Status: matching
 // The glyph of a code above the ranges (a linear search of the first glyphs). A member:
 // FillGlyph loads ecx with this; inline, so AddJapaneseGlyph expands it.
-inline int CTextRenderer::FindGlyphAbove(WORD code) {
+int CTextRenderer::FindGlyphAbove(WORD code) {
 	int result = -1;
 	for (int i = 0; i < g_glyphRangeStart[2]; i++) {
 		if (code == g_fontCodes[i].code) {

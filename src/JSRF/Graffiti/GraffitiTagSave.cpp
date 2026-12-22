@@ -1155,6 +1155,7 @@ DWORD __stdcall ScanThread(void * unused) {
 	}
 	g_lpActMan->SetGlobal((eGLOBAL)0x1C8, 1);
 	ExitThread(0);
+	return 0;
 }
 
 // Address: 0x0012F2B0

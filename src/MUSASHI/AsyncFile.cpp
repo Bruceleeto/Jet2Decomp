@@ -146,7 +146,7 @@ void __stdcall ReadCompleted(DWORD error, DWORD bytes, OVERLAPPED * overlapped) 
 // Starts an overlapped read of count bytes at the 64 bit offset and waits for it (the completion
 // routine sets the event). ERROR_HANDLE_EOF is not an error here.
 HRESULT __stdcall CAsyncFile::ReadOverlapped(ULONGLONG * start, void * buffer, DWORD count, DWORD * done) {
-	HRESULT hr;
+	HRESULT hr = S_OK;   // at the end of the file: the Xbox answers its own pointer, no failure
 	memset(&this->overlapped, 0, sizeof(this->overlapped));
 	this->overlapped.Offset = ((Offset64 *)start)->low;
 	this->overlapped.OffsetHigh = ((Offset64 *)start)->high;

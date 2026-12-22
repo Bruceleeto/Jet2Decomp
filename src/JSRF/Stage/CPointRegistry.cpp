@@ -94,7 +94,7 @@ void CPointRegistry::SetPointPosition(int id, D3DVECTOR * position) {
 
 // Address: 0x0006DB80
 // Status: matching
-inline RegisteredPoint * CPointRegistry::FindPoint(int id) {
+RegisteredPoint * CPointRegistry::FindPoint(int id) {
 	for (RegisteredPoint * point = this->buckets[id & 0xFF]; point != NULL; point = point->next) {
 		if (point->id == id) {
 			return point;

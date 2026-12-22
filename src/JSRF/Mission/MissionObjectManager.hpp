@@ -39,7 +39,7 @@ struct MissionRecord {
 typedef void (__cdecl * MissionSpawnFunc)(CFlock * object, MissionRecord * record);
 
 // Functions called when an object of the kind is made, indexed by kind (0 for none)
-extern MissionSpawnFunc g_missionSpawnFuncs[0x1c];
+extern MissionSpawnFunc g_missionSpawnFuncs[0x1d];
 
 // The singletons the action makes (g_stageObjectRng + 0x60 ...)
 extern GraphSearch *  g_graphSearch;

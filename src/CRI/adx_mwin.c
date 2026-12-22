@@ -10,6 +10,12 @@
 typedef struct { int prio_lock, prio_safe, prio_vsync, prio_main, prio_mwidle; } ADXM_TPRM;
 
 
+/* The lock was the priority of the thread that held it, which keeps the others out only on one core. Here it is a
+   critical section as well, and the servers run in it: they never met a stream half torn down on the Xbox. The
+   thread adxm_safe_proc, which only counts to show that the lock is held, stays suspended. */
+static CRITICAL_SECTION adxm_lock_section;
+volatile unsigned int adxm_lock_owner = 0;   /* the thread that holds it, for wxCrsForceUnlock */
+
 extern void SVM_CallErr1(const char *msg);
 extern void SVM_ExecSvrVsync0(void);
 extern void SVM_ExecSvrVsync1(void);
@@ -60,11 +66,12 @@ void adxm_unlock(void);
 void adxm_lock(void)
 {
 	int prio;
+	EnterCriticalSection(&adxm_lock_section);
 	if (adxm_lock_level == 0) {
 		prio = GetThreadPriority((HANDLE)-2);
 		SetThreadPriority((HANDLE)-2, adxm_save_tprm.prio_lock);
 		adxm_cur_prio = prio;
-		ResumeThread(adxm_safe_thrdhn);
+		adxm_lock_owner = GetCurrentThreadId();
 	}
 	adxm_lock_level++;
 }
@@ -73,10 +80,13 @@ void adxm_lock(void)
 // Status: matching
 void adxm_unlock(void)
 {
+	if (adxm_lock_owner != GetCurrentThreadId())
+		return;   /* another thread's lock */
 	if (--adxm_lock_level == 0) {
-		SuspendThread(adxm_safe_thrdhn);
+		adxm_lock_owner = 0;
 		SetThreadPriority((HANDLE)-2, adxm_cur_prio);
 	}
+	LeaveCriticalSection(&adxm_lock_section);
 }
 
 // Address: 0x0013B110
@@ -116,7 +126,9 @@ void __stdcall AdxmVsyncProc(void)
 	while (adxm_vsync_loop == 0) {
 		D3DDevice_BlockUntilVerticalBlank();
 		adxm_vsync_cnt++;
+		EnterCriticalSection(&adxm_lock_section);
 		SVM_ExecSvrVsync0();
+		LeaveCriticalSection(&adxm_lock_section);
 		ResumeThread(adxm_mwidle_thrdhn);
 		if (adxm_mwidle_sleep_cb != 0)
 			adxm_mwidle_sleep_cb(adxm_mwidle_sleep_obj);
@@ -132,7 +144,9 @@ void __stdcall AdxmVsyncProc2_MAYBE(void)
 	while (adxm_vsync_loop2_MAYBE == 0) {
 		D3DDevice_BlockUntilVerticalBlank();
 		adxm_vsync_cnt++;
+		EnterCriticalSection(&adxm_lock_section);
 		SVM_ExecSvrVsync1();
+		LeaveCriticalSection(&adxm_lock_section);
 		ResumeThread(adxm_mwidle_thrdhn);
 		if (adxm_mwidle_sleep_cb != 0)
 			adxm_mwidle_sleep_cb(adxm_mwidle_sleep_obj);
@@ -175,6 +189,7 @@ void ADXM_SetupThrd_MAYBE(ADXM_TPRM *tprm)
 		adxm_mwidle_loop = 0;
 		adxm_mwidle_exit = 0;
 		svm_reset_variable();
+		InitializeCriticalSection(&adxm_lock_section);
 		SVM_SetCbLock(adxm_lock, 0);
 		SVM_SetCbUnlock(adxm_unlock, 0);
 		if (tprm == 0) {

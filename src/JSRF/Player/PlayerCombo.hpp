@@ -20,7 +20,7 @@ BOOL testProfKMode(UINT byteIndex, UINT mask);
 
 // Score multipliers of the combo: one row per combo count (the combo is
 // capped at 8), column 0 for most tricks, column 1 when the last trick is 3
-extern int comboMultipliers[8][2];
+extern int comboMultipliers[9][2];
 
 // Table indexed by the values of the table at CPlayer::popupTable, which
 // ShowPopup and ShowAnimationPopup pass to SetWindowValues_MAYBE

@@ -2143,13 +2143,13 @@ UINT CPlayer::ParentNodeFlags() {
 // Address: 0x0007EBC0
 // Status: matching
 // Pitch of a direction.
-inline int CPlayer::Pitch(D3DVECTOR * v) {
+int CPlayer::Pitch(D3DVECTOR * v) {
 	return -ATan(-v->z, v->y);
 }
 
 // Address: 0x0007EBE0
 // Status: matching
-inline int CPlayer::Roll(D3DVECTOR * v) {
+int CPlayer::Roll(D3DVECTOR * v) {
 	return ATan(-v->x, FSqrt(v->z * v->z + v->y * v->y));
 }
 
@@ -2254,13 +2254,13 @@ void CPlayer::PathNormalIndex(D3DVECTOR * out, GrindPathNode * points, int index
 
 // Address: 0x0007EF60
 // Status: matching
-inline int CPlayer::Yaw(D3DVECTOR * v) {
+int CPlayer::Yaw(D3DVECTOR * v) {
 	return ATan(v->x, v->z);
 }
 
 // Address: 0x0007EF80
 // Status: matching
-inline int CPlayer::Elevation(D3DVECTOR * v) {
+int CPlayer::Elevation(D3DVECTOR * v) {
 	return ATan(v->y, FSqrt(v->z * v->z + v->x * v->x));
 }
 
@@ -2398,7 +2398,7 @@ BOOL CPlayer::MoveStateInSomeRange() {
 
 // Address: 0x0007F500
 // Status: matching
-inline BOOL CPlayer::movementStateInSomeRange() {
+BOOL CPlayer::movementStateInSomeRange() {
 	if (this->movementState >= MOVESTATE_VICTORY && this->movementState <= MOVESTATE_UNKNOWN) {
 		return FALSE;
 	}
@@ -2516,7 +2516,7 @@ int CPlayer::TargetDirectionClass(D3DVECTOR * from, D3DVECTOR * target, int angl
 
 // Address: 0x0007F820
 // Status: matching
-inline float CPlayer::StickMagnitude() {
+float CPlayer::StickMagnitude() {
 	CPlayerInput * state = (CPlayerInput *)this->getParentAction();
 	if (this->ramTimer <= 0 && this->tiredTimer <= 0) {
 		return state->stickMagnitude;
@@ -2526,7 +2526,7 @@ inline float CPlayer::StickMagnitude() {
 
 // Address: 0x0007F850
 // Status: matching
-inline UINT CPlayer::StickAngle() {
+UINT CPlayer::StickAngle() {
 	CPlayerInput * state = (CPlayerInput *)this->getParentAction();
 	if (this->ramTimer <= 0 && this->tiredTimer <= 0) {
 		return state->stickAngle;
@@ -2536,7 +2536,7 @@ inline UINT CPlayer::StickAngle() {
 
 // Address: 0x0007F880
 // Status: matching
-inline UINT CPlayer::getInputMask_MAYBE() {
+UINT CPlayer::getInputMask_MAYBE() {
 	CPlayerInput * state = (CPlayerInput *)this->getParentAction();
 	if (this->ramTimer <= 0 && this->tiredTimer <= 0) {
 		return state->someButtonOrStateMask;
@@ -2688,7 +2688,7 @@ BOOL CPlayer::cansGreaterOrEqual(int n) {
 // Address: 0x0007FCC0
 // Status: matching
 // Number of set entries of holdSlots[3].
-inline int CPlayer::CountSetEntries() {
+int CPlayer::CountSetEntries() {
 	int n = 0;
 	if (this->holdSlots[0] != 0) {
 		n = 1;

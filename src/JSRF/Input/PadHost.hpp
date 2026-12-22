@@ -35,9 +35,9 @@ struct Inputs {
 	BOOL  connected;
 };
 
-extern Inputs g_inputs[4];
+extern Inputs g_inputs[5];
 // The pad state of the active controller (0x00251EE0), right after g_inputs
-extern Inputs g_activeControllerInput_MAYBE;
+#define g_activeControllerInput_MAYBE g_inputs[4]   // some code gets here by controller 4
 
 extern CMusashi * g_lpMusashi;
 

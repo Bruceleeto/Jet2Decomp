@@ -258,7 +258,7 @@ struct CSoundBuffer {
 	// Quality: stand-in (a second copy of GetVolumeFraction's body, made to be expanded in the one function that calls it)
 	// Layout: stand-in (a made-up inline copy of slot 9 for the caller that expands it)
 	inline HRESULT GetVolumeFractionInline(int * out) {
-		HRESULT hr;
+		HRESULT hr = S_OK;
 		if (this->directSoundBuffer != NULL) {
 			int fraction;
 			int level = this->volume;

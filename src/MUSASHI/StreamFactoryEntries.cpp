@@ -180,3 +180,5 @@ const IID CLSID_StreamFactory = { 0x588211f0, 0xf18c, 0x11d2, { 0x8d, 0x16, 0x0,
 // Address: 0x002651B8
 LONG g_streamLockCount;
 
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CStreamFactory)

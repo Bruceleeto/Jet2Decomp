@@ -117,3 +117,6 @@ HRESULT __stdcall CreateInputManager(DWORD instance, DWORD window, DWORD unused,
 
 // Address: 0x00265178
 LONG g_inputLockCount = 0;
+
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CManagerFactory)

@@ -204,7 +204,7 @@ void CSysTagManager::SetTagActive(UINT id, BOOL active) {
 
 // Address: 0x0003F450
 // Status: matching
-inline BOOL CSysTagManager::IsTagActive(UINT id) {
+BOOL CSysTagManager::IsTagActive(UINT id) {
 	CSysTagManagerChild * tag = this->FindTag(id);
 	if (tag == NULL) {
 		return FALSE;
@@ -237,7 +237,7 @@ void CSysTagManager::AddTagQuery(TagQuery * query) {
 // this is the copy the other objects call. The bucket index is a variable of
 // its own: written in the subscript, VC7 computes it in another register than
 // the head it loads (eax) in the functions of Tag.
-inline CSysTagManagerChild * CSysTagManager::FindTag(UINT id) {
+CSysTagManagerChild * CSysTagManager::FindTag(UINT id) {
 	UINT idx = id & 0xFF;
 	CSysTagManagerChild * tag = this->byID[idx];
 	while (tag != NULL) {

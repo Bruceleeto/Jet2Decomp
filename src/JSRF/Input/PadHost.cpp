@@ -106,10 +106,7 @@ void __cdecl setStartButtonStatesToZero(void) {
 int g_controllerReconnected_MAYBE = 0;
 
 // Address: 0x00251DE0
-Inputs g_inputs[4] = { 0 };
-
-// Address: 0x00251EE0
-Inputs g_activeControllerInput_MAYBE = { 0 };
+Inputs g_inputs[5] = { 0 };
 
 // Address: 0x00251F20
 UINT g_activeController_MAYBE = 0;

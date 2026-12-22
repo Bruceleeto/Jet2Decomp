@@ -121,3 +121,5 @@ extern "C" HRESULT __stdcall StartAlertableThread(void * extra, AlertCallback ca
 // Address: 0x002651D0
 LONG g_threadLockCount = 0;
 
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CThreadFactory)

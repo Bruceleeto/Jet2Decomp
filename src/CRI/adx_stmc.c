@@ -61,13 +61,16 @@ ADX_STM *ADXSTMF_CreateCvfs_MAYBE(void *fh, Sint32 base, Sint32 size, SJ sj)
 {
 	ADX_STM *stm = 0;
 	Sint32 i;
+	ADXCRS_Lock();
 	for (i = 0; i < adxstmf_rtim_num; i++) {
 		stm = &adxstmf_obj[adxstmf_rtim_ofst + i];
 		if (stm->used == 0)
 			break;
 	}
-	if (i == adxstmf_rtim_num)
+	if (i == adxstmf_rtim_num) {
+		ADXCRS_Unlock();
 		return 0;
+	}
 	stm->sj = sj;
 	stm->fh = fh;
 	stm->base = base;
@@ -78,6 +81,7 @@ ADX_STM *ADXSTMF_CreateCvfs_MAYBE(void *fh, Sint32 base, Sint32 size, SJ sj)
 	stm->startPos = 0;
 	stm->maxReqSct = 0x200;
 	stm->used = 1;
+	ADXCRS_Unlock();
 	return stm;
 }
 
@@ -92,8 +96,12 @@ Sint32 ADXT_GetStat(ADXT adxt)
 // Status: matching
 Sint32 ADXSTM_Seek(ADX_STM *stm, Sint32 off)
 {
+	Sint32 pos;
+	ADXCRS_Lock();
 	cvFsSeek(stm->fh, stm->base + off, 0);
-	return cvFsTell(stm->fh) - stm->base;
+	pos = cvFsTell(stm->fh) - stm->base;
+	ADXCRS_Unlock();
+	return pos;
 }
 
 // Address: 0x0013BF70
@@ -110,16 +118,19 @@ Sint32 ADXSTM_Tell(ADX_STM *stm)
 // The count of bytes read is cleared in each arm; the compiler makes one store of the two.
 Sint32 ADXSTM_Start(ADX_STM *stm)
 {
+	ADXCRS_Lock();
 	if (stm->size == 0) {
 		stm->readBytes = 0;
 		stm->startPos = 0;
 		stm->stat = 3;
+		ADXCRS_Unlock();
 		return 1;
 	}
 	stm->readBytes = 0;
 	stm->stat = 2;
 	stm->startPos = ADXSTM_Tell(stm);
 	stm->rtryCnt = 0;
+	ADXCRS_Unlock();
 	return 1;
 }
 
@@ -127,11 +138,13 @@ Sint32 ADXSTM_Start(ADX_STM *stm)
 // Status: matching
 void ADXSTM_Stop(ADX_STM *stm)
 {
+	ADXCRS_Lock();
 	stm->stat = 1;
 	if (stm->busy == 1 && stm->fh != 0) {
 		cvFsStopTr(stm->fh);
 		stm->busy = 0;
 	}
+	ADXCRS_Unlock();
 }
 
 // Address: 0x0013C020
@@ -313,6 +326,7 @@ void ADXSTM_Close(ADX_STM *stm)
 {
 	if (stm == 0)
 		return;
+	ADXCRS_Lock();
 	stm->stat = 1;
 	if (stm->busy == 1 && stm->fh != 0) {
 		cvFsStopTr(stm->fh);
@@ -321,6 +335,7 @@ void ADXSTM_Close(ADX_STM *stm)
 	if (stm->fh != 0)
 		cvFsClose(stm->fh);
 	memset(stm, 0, sizeof(ADX_STM));
+	ADXCRS_Unlock();
 }
 
 // Address: 0x0022DB28

@@ -140,7 +140,7 @@ void Opening::Exec0Default() {
 void Opening::DrawListDefault(unsigned phase) {
 	int texKey = this->creditsTexKey;
 	UINT logoIndex = this->logoDisplayState / 3;
-	const void * logoBuf;
+	const void * logoBuf = legalLogoBufs[this->language];
 	switch (logoIndex) {
 	case 0:
 		if (this->language == eLANGUAGE_JA) {

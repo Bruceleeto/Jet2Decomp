@@ -1,1 +1,6 @@
 build/
+# the disc image, and what is on it; the saves and the cache of a run
+/disc/
+/game/
+/save/
+/cache/

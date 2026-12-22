@@ -100,3 +100,6 @@ HRESULT __stdcall CreateMemStreamFromBuffer(void * buffer, DWORD length, IMemory
 
 // Address: 0x002651AC
 LONG g_memStreamLockCount = 0;
+
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CMemoryStreamFactory)

@@ -100,7 +100,7 @@ HRESULT __stdcall CStreamSound::GetCaps(SoundCaps * caps) {
 // The volume as a fraction of the range [minVolume, maxVolume] in 1/10000. Same defect as
 // CSoundBuffer::GetVolumeFraction: the result is not set on success.
 HRESULT __stdcall CStreamSound::ReadVolumeFraction(int * out) {
-	HRESULT hr;
+	HRESULT hr = S_OK;
 	if (this->directSoundBuffer != NULL) {
 		int fraction;
 		int level = this->volume;
@@ -128,7 +128,7 @@ HRESULT __stdcall CStreamSound::ReadVolumeFraction(int * out) {
 // Status: matching
 // The frequency set last. Same defect: the result is not set on success.
 HRESULT __stdcall CStreamSound::GetFrequency(DWORD * out) {
-	HRESULT hr;
+	HRESULT hr = S_OK;
 	if (this->directSoundBuffer != NULL) {
 		if (out != NULL) {
 			*out = this->frequency;
@@ -577,7 +577,7 @@ HRESULT __stdcall CStreamSound::SetVolumeRange(int minVolume, int maxVolume) {
 // Slot 20: the play position in the stream, in bytes (flag 1) or milliseconds: the start of
 // the region the play cursor is in plus the offset of the cursor in that region.
 HRESULT __stdcall CStreamSound::GetPlayPosition(LONGLONG * position, DWORD flags) {
-	HRESULT hr;
+	HRESULT hr = S_OK;
 	if (this->stream != NULL) {
 		if (position != NULL) {
 			UINT index = 0;

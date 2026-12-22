@@ -359,21 +359,22 @@ extern Sint32 ADXT_GetNumChan(ADXT adxt);
 void ADXT_ExecErrChk(ADXT adxt)
 {
 	Sint32 stat = adxt->stat;
+	Sint32 ercode0 = adxt->ercode, ercode = ercode0;
 	if (stat == 3 && adxt->pause_flag == 0 && ADXT_GetStat(adxt->sjd) != stat) {
 		Sint32 pos = ADXB_GetLpStartOfst(adxt->sjd);
 		if (adxt->edecpos == pos) {
 			adxt->edeccnt++;
 			if (adxt->edeccnt > adxt->svrfreq * 5)
-				adxt->ercode = -2;
+				ercode = -2;
 		} else {
 			adxt->edeccnt = 0;
 		}
 		adxt->edecpos = pos;
-		if (adxt->ercode != 0) {
+		if (ercode != 0) {
 			if (adxt->autorcvr == 1 || adxt->autorcvr == 2)
 				ADXT_Stop(adxt);
 			if (adxt->autorcvr != 0) {
-				adxt->ercode = 0;
+				ercode = 0;
 				adxt->edeccnt = 0;
 			}
 		}
@@ -385,18 +386,18 @@ void ADXT_ExecErrChk(ADXT adxt)
 		adxt->eshrtcnt++;
 		if (stat == 3) {
 			if (adxt->eshrtcnt > adxt->svrfreq * 5)
-				adxt->ercode = -1;
+				ercode = -1;
 		} else {
 			if (adxt->eshrtcnt > adxt->svrfreq * 20)
-				adxt->ercode = -1;
+				ercode = -1;
 		}
-		if (adxt->ercode != 0) {
+		if (ercode != 0) {
 			if (adxt->autorcvr == 1)
 				ADXT_Stop(adxt);
 			else if (adxt->autorcvr == 2)
 				adxt_RcvrReplay(adxt);
 			if (adxt->autorcvr != 0) {
-				adxt->ercode = 0;
+				ercode = 0;
 				adxt->eshrtcnt = 0;
 			}
 		}
@@ -409,10 +410,12 @@ void ADXT_ExecErrChk(ADXT adxt)
 		else if (adxt->autorcvr == 2)
 			adxt_RcvrReplay(adxt);
 		if (adxt->autorcvr != 0) {
-			adxt->ercode = 0;
+			ercode = 0;
 			adxt->eshrtcnt = 0;
 		}
 	}
+	if (ercode != ercode0)
+		adxt->ercode = ercode;
 }
 
 // Address: 0x0013D470

@@ -2877,9 +2877,11 @@ HRESULT __stdcall CMGameGL::FreeMaterials(int index) {
 // Status: matching
 // The slot address is written twice (stored, then passed): VC7 shares the computation, and the
 // two expressions put the table pointer in ecx where a reread of g_material gives edx.
+static MaterialSlot s_spareMaterial;
+static MaterialSlot * Slot(UINT index) { return index < g_materialSlotCount ? &g_materialSlots[index] : &s_spareMaterial; }
 int __stdcall CMGameGL::setMaterial(UINT index) {
-	g_material = &g_materialSlots[index].material;
-	D3DDevice_SetMaterial(&g_materialSlots[index].material);
+	g_material = &Slot(index)->material;
+	D3DDevice_SetMaterial(&Slot(index)->material);
 	return 0;
 }
 
@@ -2889,7 +2891,7 @@ int __stdcall CMGameGL::setMaterial(UINT index) {
 // power, 0x20 all of them from packed colours, 0x100 all of them from a D3DMATERIAL8). The data
 // is a packed colour, the power, or a pointer.
 HRESULT __stdcall CMGameGL::SetMaterialPart(int index, UINT what, UINT data) {
-	MaterialSlot * slot = &g_materialSlots[index];
+	MaterialSlot * slot = Slot(index);
 	switch (what) {
 	case 1:
 		unpack4((D3DVECTOR4 *)&slot->material.Diffuse, data);
@@ -2928,7 +2930,7 @@ HRESULT __stdcall CMGameGL::SetMaterialPart(int index, UINT what, UINT data) {
 // packed to a colour), 0x10 the power, 0x20 all five (a colour each plus the power) and 0x100
 // the whole structure.
 HRESULT __stdcall CMGameGL::GetMaterialPart(int index, UINT what, DWORD * out) {
-	D3DMATERIAL8 * m = &g_materialSlots[index].material;
+	D3DMATERIAL8 * m = &Slot(index)->material;
 	switch (what) {
 	case 4:
 		*out = this->sub.scalePack((D3DVECTOR *)&m->Ambient);
@@ -3432,7 +3434,10 @@ ULONG __stdcall CMGameGLFont::AddRef() {
 // Address: 0x00151A90
 // Status: matching
 void __cdecl CMGameGLFont::drawFormat(int x, int y, char * fmt, ...) {
-	wvsprintfA(g_buf, fmt, (char *)((&fmt) + 1));
+	va_list arguments;
+	va_start(arguments, fmt);
+	wvsprintfA(g_buf, fmt, arguments);
+	va_end(arguments);
 	this->draw(x, y, g_buf);
 }
 

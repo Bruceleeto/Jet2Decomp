@@ -2893,4 +2893,3 @@ extern LightStack g_lightStack;
 // Address: 0x00230D94
 DWORD g_ownsEventFile_MAYBE = 0;
 
-extern Inputs g_activeControllerInput_MAYBE;

@@ -69,6 +69,6 @@ void __cdecl MakeObjectiveGroup(CFlock * owner, ObjectiveGroupRecord * record) {
 // CPointWalker::~CPointWalker.
 
 // Slot 3 of the machine: folded into the thunk 0x000AEE80 (a jump to slot 2)
-inline void CMemberDrawer::DrawEvent_MAYBE(unsigned phase) {
+void CMemberDrawer::DrawEvent_MAYBE(unsigned phase) {
 	this->Draw(phase);
 }

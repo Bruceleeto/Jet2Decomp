@@ -11,7 +11,7 @@ the image; defined ahead of that use, it is still compiled out of line, where Sp
 
 // Address: 0x00066920
 // Status: matching
-inline FRNG::FRNG() {
+FRNG::FRNG() {
 	this->state = 0;
 }
 

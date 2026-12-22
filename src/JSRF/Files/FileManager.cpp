@@ -319,6 +319,7 @@ BOOL FileManager::WriteCombinedImage0() {
 	WriteFile(hFile, g_combinedImage, 0x100000, &written, NULL);
 	CloseHandle(hFile);
 	VirtualFree(this->tagFile, 0, MEM_RELEASE);
+	this->tagFile = NULL;
 	return TRUE;
 }
 
@@ -338,6 +339,7 @@ BOOL FileManager::WriteCombinedImage1() {
 	WriteFile(hFile, g_combinedImage, 0x100000, &written, NULL);
 	CloseHandle(hFile);
 	VirtualFree(this->tagFile, 0, MEM_RELEASE);
+	this->tagFile = NULL;
 	return TRUE;
 }
 
@@ -354,6 +356,7 @@ BOOL FileManager::WriteTagTexture(UINT index) {
 	WriteFile(hFile, this->tagFile, 0x100000, &written, NULL);
 	CloseHandle(hFile);
 	VirtualFree(this->tagFile, 0, MEM_RELEASE);
+	this->tagFile = NULL;
 	return TRUE;
 }
 
@@ -379,6 +382,7 @@ void FileManager::CopyTagToImage(UINT size, UINT gang) {
 			}
 		}
 		VirtualFree(this->tagFile, 0, MEM_RELEASE);
+		this->tagFile = NULL;
 		return;
 	}
 	for (UINT row = y * 32; row < (y + h) * 32; row++) {

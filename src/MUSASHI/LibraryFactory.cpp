@@ -119,3 +119,6 @@ extern LONG g_streamSoundLockCount;
 
 // Address: 0x002651A0
 LONG g_streamSoundLockCount = 0;
+
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CStreamSoundFactory)

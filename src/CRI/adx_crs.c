@@ -19,8 +19,7 @@ void ADXCRS_Init(void)
 // Status: matching
 void ADXCRS_Lock(void)
 {
-	if (adxcrs_lvl == 0)
-		SVM_Lock();
+	SVM_Lock();   // at every level: the level is shared by the threads, the lock is not
 	adxcrs_lvl++;
 }
 
@@ -28,8 +27,8 @@ void ADXCRS_Lock(void)
 // Status: matching
 void ADXCRS_Unlock(void)
 {
-	if (--adxcrs_lvl == 0)
-		SVM_Unlock();
+	adxcrs_lvl--;
+	SVM_Unlock();
 }
 
 // Address: 0x0025EFEC

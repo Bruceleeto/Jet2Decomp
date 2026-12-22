@@ -796,7 +796,8 @@ void __cdecl MakeEffectSequence(CFlock * owner);
 // The makers of the mission objects by kind; the ones that take other records are cast to the common type
 // Layout: stand-in (the mission's table, defined in this file)
 // Address: 0x00215D68
-MissionSpawnFunc g_missionSpawnFuncs[28] = {
+// The Xbox went on to the variable after the table for the last kind, 28
+MissionSpawnFunc g_missionSpawnFuncs[0x1d] = {
 	(MissionSpawnFunc)MakeBirdRoute,
 	MakeBounceMachine,
 	MakePaintWalker_MAYBE,
@@ -824,7 +825,8 @@ MissionSpawnFunc g_missionSpawnFuncs[28] = {
 	(MissionSpawnFunc)MakeHoverMembers,
 	(MissionSpawnFunc)MakeObjectChain,
 	(MissionSpawnFunc)MakePlacedEffects,
-	(MissionSpawnFunc)MakeSprayMembers
+	(MissionSpawnFunc)MakeSprayMembers,
+	(MissionSpawnFunc)MakeFlockBirds_MAYBE
 };
 
 // Address: 0x00215DD8

@@ -33,7 +33,8 @@ CCharacterSelectOverlay::CCharacterSelectOverlay(CActBase * lpParent, eACTID Act
 	this->position.x = g_defaultPosition_MAYBE.x;
 	this->position.y = g_defaultPosition_MAYBE.y;
 	this->position.z = g_defaultPosition_MAYBE.z;
-	this->character = someCharIdMapping[g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1)];
+	UINT charId = g_lpActMan->GetGlobal(eGLOBAL_CHARID_P1);
+	this->character = charId < 24 ? someCharIdMapping[charId] : (ePLAYERCHARID)0x29;   // -1: nobody chosen yet
 	this->InitCells();
 	this->cursor = 0;
 	for (int i = 0; i < 24; i++) {

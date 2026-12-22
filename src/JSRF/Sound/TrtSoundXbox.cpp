@@ -78,7 +78,7 @@ WavInfo::WavInfo(UINT id, void * fileBuf, UINT copies) {
 	if (id >= 100) {
 		this->entries = g_highBankRecords;
 	} else {
-		this->entries = g_bankRecordTables[id];
+		this->entries = id < 57 ? g_bankRecordTables[id] : g_highBankRecords;
 	}
 	this->dataSizes = (UINT *)operator new(this->count * sizeof(UINT));
 	memset(this->dataSizes, 0, this->count * sizeof(UINT));

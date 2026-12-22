@@ -167,3 +167,5 @@ extern const WAVEFORMATEX g_pcmMono11025_8 = { 1, 1, 11025, 11025, 1, 8, 0 };
 // Address: 0x00265194
 LONG g_factoryLockCount = 0;
 
+#include "FactoryQuery.hpp"
+DEFINE_FACTORY_QUERY(CSoundFactory)

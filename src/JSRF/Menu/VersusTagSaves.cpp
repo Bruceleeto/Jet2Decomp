@@ -55,7 +55,7 @@ void CVersusTagSelect::DrawTagNumber(int player) {
 // Status: matching
 // 0 when the global 0x1B6 is 3, else -1. Declared inline: under /Ob1 the compiler then expands it into
 // ReadKindRowInput, as the original does, and still emits this body.
-inline int CVersusTagSelect::TagSetOffset_MAYBE() {
+int CVersusTagSelect::TagSetOffset_MAYBE() {
 	return (g_lpActMan->GetGlobal((eGLOBAL)0x1B6) != 3) - 1;
 }
 
