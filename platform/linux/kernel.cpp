@@ -623,10 +623,16 @@ DWORD WINAPI XGetDiskSectorSizeA(LPCSTR) { return 2048; }
 
 PVOID WINAPI VirtualAlloc(PVOID address, SIZE_T bytes, DWORD, DWORD) {
 	if (address) return address;   // committing what is reserved: all of it is there already
-	bytes = Pages(bytes);
 	if (!bytes) return NULL;
+#ifdef HEAP
+	void * memory = HeapMemalign(32, bytes);   // the Dreamcast has no pages to give
+	if (memory) memset(memory, 0, bytes);
+	else {
+#else
+	bytes = Pages(bytes);
 	void * memory = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	if (memory == MAP_FAILED) {
+#endif
 		SetError(ERROR_NOT_ENOUGH_MEMORY);
 		return NULL;
 	}
@@ -642,7 +648,11 @@ BOOL WINAPI VirtualFree(LPVOID address, SIZE_T, DWORD type) {
 	std::map<uintptr_t, size_t>::iterator region = s_regions.find((uintptr_t)address);
 	bool known = region != s_regions.end();
 	if (known) {
+#ifdef HEAP
+		free(address);
+#else
 		munmap(address, region->second);
+#endif
 		s_regions.erase(region);
 	}
 	pthread_mutex_unlock(&s_regionsLock);

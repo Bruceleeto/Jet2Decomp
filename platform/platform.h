@@ -7,6 +7,11 @@ double PlatformSeconds();   /* of a clock that only goes forward */
 void PlatformEndFrame();    /* waits for a vertical blank after the one that the last frame ended at */
 void PlatformEventDialogue(void * section, unsigned size);   // a European disc's, made the five languages the game reads
 void PlatformStart();      // JSRF_START: straight into a mission
+#ifdef HEAP
+/* The game's memory from an arena the size of the Dreamcast's (platform/heap) */
+#include "heap/heap.h"
+void PlatformHeapFrame();
+#endif
 struct _XINPUT_GAMEPAD;
 void RendererPad(struct _XINPUT_GAMEPAD * pad);   /* adds what is pressed on the window's keyboard and on a real pad */
 #endif

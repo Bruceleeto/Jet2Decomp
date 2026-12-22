@@ -327,6 +327,9 @@ void WINAPI D3DDevice_CopyRects(D3DSurface *, const RECT *, UINT, D3DSurface *, 
 
 void PlatformEndFrame() {
 	PlatformStart();
+#ifdef HEAP
+	PlatformHeapFrame();
+#endif
 	s_shownAt = WaitBlank(s_shownAt);
 	s_swaps++;
 }

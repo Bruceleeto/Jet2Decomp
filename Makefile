@@ -9,11 +9,13 @@
 #   make clean
 # RENDERER=null builds build/jsrf-null, which draws nothing, plays nothing and opens no window
 # SOUND=null builds build/jsrf-silent, which draws but plays nothing: the Dreamcast starts from this one too
+# HEAP=1 with RENDERER=null builds build/heap/jsrf-null, whose memory is an arena the size of the Dreamcast's
+# (platform/heap/heap.cpp); tools/heap.py says what is in it
 
 CROSS ?=
 CC    := $(CROSS)gcc
 CXX   := $(CROSS)g++
-BUILD ?= build
+BUILD ?= build$(if $(HEAP),/heap)
 OPT   ?= -O1
 MACHINE ?= -m32 -march=pentium3 -mfpmath=sse -mms-bitfields -malign-double
 SH4   ?= /opt/toolchains/dc/sh-elf/bin/sh-elf-
@@ -37,7 +39,7 @@ SOURCES   := $(GAME) $(MUSASHI) $(CRI)
 OBJS      := $(call obj,$(filter $(SOURCES),$(ORDER)) $(filter-out $(ORDER),$(SOURCES)))
 
 # What stands in for the Xbox: src/XDK is never built. merged.cpp and cri_data.c are the game's own, in GCC's terms.
-PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) platform/sound/$(SOUND).cpp
+PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) platform/sound/$(SOUND).cpp $(if $(HEAP),platform/heap/heap.cpp platform/heap/kos.c)
 PLATFORM_O := $(call obj,$(PLATFORM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)
 TARGET     := $(BUILD)/jsrf$(if $(filter null,$(RENDERER)),-null,$(if $(filter null,$(SOUND)),-silent))
@@ -50,13 +52,15 @@ FLAGS := $(MACHINE) $(OPT) -g -pipe -MMD -MP \
          -fms-extensions -fshort-wchar -fno-pic -fno-stack-protector \
          -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -w -fmax-errors=40 \
          -include platform/include/msvc.h -Iplatform/include
-CFLAGS   := $(FLAGS) -std=gnu99 -fpermissive
-CXXFLAGS := $(FLAGS) -std=gnu++98 -fpermissive
+$(if $(HEAP),$(OBJS): FLAGS += -include platform/heap/heap.h)
+CFLAGS   = $(FLAGS) -std=gnu99 -fpermissive
+CXXFLAGS = $(FLAGS) -std=gnu++98 -fpermissive
 
 # Files are read straight into structures, whose packing was /Zp4 in the game and /Zp8 elsewhere.
 $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
-$(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17
+$(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17 $(if $(HEAP),-DHEAP)
+$(BUILD)/platform/heap/kos.c.o: PACK := -mno-align-double -mno-ms-bitfields -Iplatform/heap
 
 # Every vertex and every sample goes through these on the CPU.
 $(BUILD)/platform/gl/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 -msse2
