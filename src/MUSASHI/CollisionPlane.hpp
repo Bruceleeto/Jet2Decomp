@@ -17,8 +17,8 @@ struct CollisionPlane {
 
 // A plane through three points (0x30 bytes), built by MakeTriangle
 struct TrianglePlane : CollisionPlane {
-	void *    unused_0x20;  // second and third point (MakeTriangle)
-	void *    unused_0x24;
+	float *   cornerB;      // 0x20 second and third point (MakeTriangle)
+	float *   cornerC;
 	DWORD     pad_0x28[2];
 };
 

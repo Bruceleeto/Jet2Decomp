@@ -1041,7 +1041,7 @@ HRESULT __stdcall CRiffChunk::MoveChild(CRiffChunk * a, CRiffChunk * b) {
 					} else if (*it == b) {
 						nodeB = it;
 					}
-					if (nodeA._Mynode() != NULL && nodeB._Mynode() != NULL) {
+					if (nodeA != ChunkIt() && nodeB != ChunkIt()) {
 						hr = S_OK;
 						b->AddRef();
 						this->children.erase(nodeB);

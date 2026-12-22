@@ -468,7 +468,10 @@ BOOL FileManager::readMarkPressOrTex() {
 		if (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) {
 			wsprintf(path, g_MarkPressTextFilenames[tag]);
 			if (!this->BeginReadFromPath(path, &this->tagFile)) {
-				goto fail;
+				this->AbandonRead();
+				this->tagDone = TRUE;
+				this->tagFallbackUsed = TRUE;
+				return TRUE;
 			}
 		} else if (this->ReadCustomTagFile(tag) != 1) {
 			this->tagFallbackUsed = TRUE;
@@ -501,7 +504,6 @@ BOOL FileManager::readMarkPressOrTex() {
 		if (!g_SaveData.GetCustomTagSelected(this->tagGangOrPlayer, (eTAGTYPE)this->tagSize, this->multiplayer)) {
 			wsprintf(path, g_MarkPressTextFilenames[tag]);
 			if (!this->BeginReadFromPath(path, &this->tagFile)) {
-				fail:
 				this->AbandonRead();
 				this->tagDone = TRUE;
 				this->tagFallbackUsed = TRUE;

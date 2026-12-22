@@ -823,7 +823,8 @@ void FileManager::freeCurrentPlayer(UINT id) {
 		if (this->pendingCharacter->textureKey != 0) {
 			g_textureSlots.ReleaseTexture(this->pendingCharacter->textureKey);
 		}
-		for (UINT i = 0; i < this->pendingCharacter->textureCount; i++) {
+		UINT i;
+		for (i = 0; i < this->pendingCharacter->textureCount; i++) {
 			if (this->pendingCharacter->textureKeys[i] != 0) {
 				g_textureSlots.ReleaseTexture(this->pendingCharacter->textureKeys[i]);
 			}

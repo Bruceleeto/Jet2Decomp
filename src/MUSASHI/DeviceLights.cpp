@@ -5,6 +5,11 @@ The object after MGameGL: the order the compiler emits MGameGL in ends there.
 #include "fold_DeviceLights.h"
 #include "MGameGL.hpp"
 
+#include <x86intrin.h>
+#include "piii.h"
+
+static inline float RcpSS(float x) { return Reciprocal(x); }
+
 // Address: 0x00152DE0
 // Status: matching
 // Frees a light of the table and switches it off (S_FALSE when it was free).
@@ -147,31 +152,12 @@ HRESULT __stdcall CDeviceLights::SetLightsEnabled(int index, BOOL enable) {
 // Status: matching
 // Hand written SSE (asm, no frame): does the sphere (centre and radius) reach into the range of
 // the point light?
-static __declspec(naked) BOOL __cdecl IsSphereInLightRange(D3DLIGHT8 * light, D3DVECTOR4 * sphere) {
-__asm {
-	mov ecx, dword ptr [esp + 4]
-	mov edx, dword ptr [esp + 8]
-	movss xmm0, dword ptr [ecx + 0x34]
-	subss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [ecx + 0x38]
-	subss xmm1, dword ptr [edx + 4]
-	movss xmm2, dword ptr [ecx + 0x3c]
-	subss xmm2, dword ptr [edx + 8]
-	movss xmm3, dword ptr [ecx + 0x4c]
-	addss xmm3, dword ptr [edx + 0xc]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	mulss xmm3, xmm3
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	xor ecx, ecx
-	mov eax, 1
-	comiss xmm0, xmm3
-	cmova eax, ecx
-	ret
-	ALIGN 16
-}
+static BOOL __cdecl IsSphereInLightRange(D3DLIGHT8 * light, D3DVECTOR4 * sphere) {
+	float x = light->Position.x - sphere->x;
+	float y = light->Position.y - sphere->y;
+	float z = light->Position.z - sphere->z;
+	float reach = light->Range + sphere->w;
+	return x * x + y * y + z * z > reach * reach ? 0 : 1;
 }
 
 // Address: 0x001531E0
@@ -654,223 +640,82 @@ void CMGameGL::setSomeGlobals() {
 // Status: matching
 // Hand written SSE (asm, no frame): is the sphere (x, y, z, radius, in view space) inside the four
 // sides of the view volume? 0 outside, else 1, or 2 when it reaches in front of the near plane.
-__declspec(naked) UINT __fastcall ClassifySphere(D3DVECTOR4 * sphere) {
-__asm {
-	xorps xmm7, xmm7
-	movss xmm0, dword ptr [ecx]
-	comiss xmm0, xmm7
-	ja right
-	mov eax, offset g_viewVolume + 8
-	movss xmm1, dword ptr [ecx + 0xc]
-	mulss xmm1, dword ptr [eax]
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	addss xmm0, xmm1
-	comiss xmm0, xmm2
-	ja vertical
-	xor eax, eax
-	ret
-	ALIGN 16
-right:
-	mov eax, offset g_viewVolume + 0x10
-	movss xmm1, dword ptr [ecx + 0xc]
-	mulss xmm1, dword ptr [eax]
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	subss xmm0, xmm1
-	comiss xmm0, xmm2
-	jb vertical
-	xor eax, eax
-	ret
-	ALIGN 16
-vertical:
-	movss xmm0, dword ptr [ecx + 4]
-	comiss xmm0, xmm7
-	jb below
-	mov eax, offset g_viewVolume
-	movss xmm1, dword ptr [ecx + 0xc]
-	mulss xmm1, dword ptr [eax]
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	subss xmm0, xmm1
-	comiss xmm0, xmm2
-	jb inside
-	xor eax, eax
-	ret
-	ALIGN 16
-below:
-	mov eax, offset g_viewVolume + 0x18
-	movss xmm1, dword ptr [ecx + 0xc]
-	mulss xmm1, dword ptr [eax]
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	addss xmm0, xmm1
-	comiss xmm0, xmm2
-	ja inside
-	xor eax, eax
-	ret
-	ALIGN 16
-inside:
-	movss xmm0, dword ptr [ecx + 8]
-	subss xmm0, dword ptr [ecx + 0xc]
-	mov ecx, 2
-	mov eax, 1
-	comiss xmm0, g_someMin
-	cmovb eax, ecx
-	ret
-}
+UINT __fastcall ClassifySphere(D3DVECTOR4 * sphere) {
+	float x = sphere->x, y = sphere->y, z = sphere->z, r = sphere->w;
+	if (x > 0.0f) {
+		if (!(x - r * g_viewVolume[2][0] < z * g_viewVolume[2][1])) return 0;
+	} else {
+		if (!(x + r * g_viewVolume[1][0] > z * g_viewVolume[1][1])) return 0;
+	}
+	if (y < 0.0f) {
+		if (!(y + r * g_viewVolume[3][0] > z * g_viewVolume[3][1])) return 0;
+	} else {
+		if (!(y - r * g_viewVolume[0][0] < z * g_viewVolume[0][1])) return 0;
+	}
+	return z - r < g_someMin ? 2 : 1;
 }
 
 // Address: 0x00153C50
 // Status: matching
 // Slot 0x9C: the visibility of a sphere given in view space (0 when it is not between the clip
 // distances).
-__declspec(naked) UINT __stdcall CMGameGL::SphereVisibility(D3DVECTOR4 * sphere) {
-__asm {
-	mov ecx, dword ptr [esp + 8]
-	movss xmm0, dword ptr [ecx + 8]
-	movss xmm1, xmm0
-	addss xmm0, dword ptr [ecx + 0xc]
-	subss xmm1, dword ptr [ecx + 0xc]
-	comiss xmm0, g_someMin
-	jbe outside
-	comiss xmm1, g_someMax
-	jae outside
-	call ClassifySphere
-	ret 8
-	ALIGN 16
-outside:
-	xor eax, eax
-	ret 8
-	ALIGN 16
-}
+UINT __stdcall CMGameGL::SphereVisibility(D3DVECTOR4 * sphere) {
+	if (sphere->z + sphere->w <= g_someMin || sphere->z - sphere->w >= g_someMax) {
+		return 0;
+	}
+	return ClassifySphere(sphere);
 }
 
 // Address: 0x00153CA0
 // Status: matching
 // Slot 0xA4: the same for a sphere in world space (transformed into g_viewSphere first).
-__declspec(naked) UINT __stdcall CMGameGL::WorldSphereVisibility(D3DVECTOR4 * sphere) {
-__asm {
-	mov ecx, offset g_viewSphere
-	mov edx, dword ptr [esp + 8]
-	call TransformVertex
-	mov eax, dword ptr [edx + 0xc]
-	mov dword ptr [ecx + 0xc], eax
-	movss xmm0, dword ptr [ecx + 8]
-	movss xmm1, xmm0
-	addss xmm0, dword ptr [edx + 0xc]
-	subss xmm1, dword ptr [edx + 0xc]
-	comiss xmm0, g_someMin
-	jbe outside
-	comiss xmm1, g_someMax
-	jae outside
-	call ClassifySphere
-	ret 8
-	ALIGN 16
-outside:
-	xor eax, eax
-	ret 8
-	ALIGN 16
-}
+UINT __stdcall CMGameGL::WorldSphereVisibility(D3DVECTOR4 * sphere) {
+	TransformVertex(&g_viewSphere.x, &sphere->x);
+	g_viewSphere.w = sphere->w;
+	if (g_viewSphere.z + sphere->w <= g_someMin || g_viewSphere.z - sphere->w >= g_someMax) {
+		return 0;
+	}
+	return ClassifySphere(&g_viewSphere);
 }
 
 // Address: 0x00153D00
 // Status: matching
 // Hand written SSE (asm, no frame): is the point (in view space) inside the four sides of the view
 // volume?
-__declspec(naked) UINT __fastcall IsPointInView(D3DVECTOR4 * point) {
-__asm {
-	xorps xmm7, xmm7
-	movss xmm0, dword ptr [ecx]
-	comiss xmm0, xmm7
-	ja right
-	mov eax, offset g_viewVolume + 8
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	comiss xmm0, xmm2
-	ja vertical
-	xor eax, eax
-	ret
-	ALIGN 16
-right:
-	mov eax, offset g_viewVolume + 0x10
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	comiss xmm0, xmm2
-	jb vertical
-	xor eax, eax
-	ret
-	ALIGN 16
-vertical:
-	movss xmm0, dword ptr [ecx + 4]
-	comiss xmm0, xmm7
-	jb below
-	mov eax, offset g_viewVolume
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	comiss xmm0, xmm2
-	jb inside
-	xor eax, eax
-	ret
-	ALIGN 16
-below:
-	mov eax, offset g_viewVolume + 0x18
-	movss xmm2, dword ptr [ecx + 8]
-	mulss xmm2, dword ptr [eax + 4]
-	comiss xmm0, xmm2
-	ja inside
-	xor eax, eax
-	ret
-	ALIGN 16
-inside:
-	mov eax, 1
-	ret
-	ALIGN 16
-}
+UINT __fastcall IsPointInView(D3DVECTOR4 * point) {
+	float x = point->x, y = point->y, z = point->z;
+	if (x > 0.0f) {
+		if (!(x < z * g_viewVolume[2][1])) return 0;
+	} else {
+		if (!(x > z * g_viewVolume[1][1])) return 0;
+	}
+	if (y < 0.0f) {
+		if (!(y > z * g_viewVolume[3][1])) return 0;
+	} else {
+		if (!(y < z * g_viewVolume[0][1])) return 0;
+	}
+	return 1;
 }
 
 // Address: 0x00153DB0
 // Status: matching
 // Slot 0x98: the visibility of a point given in view space.
-__declspec(naked) UINT __stdcall CMGameGL::PointVisibility(D3DVECTOR4 * point) {
-__asm {
-	mov ecx, dword ptr [esp + 8]
-	movss xmm0, dword ptr [ecx + 8]
-	comiss xmm0, g_someMin
-	jbe outside
-	comiss xmm0, g_someMax
-	jae outside
-	call IsPointInView
-	ret 8
-	ALIGN 16
-outside:
-	xor eax, eax
-	ret 8
-	ALIGN 16
-}
+UINT __stdcall CMGameGL::PointVisibility(D3DVECTOR4 * point) {
+	if (point->z <= g_someMin || point->z >= g_someMax) {
+		return 0;
+	}
+	return IsPointInView(point);
 }
 
 // Address: 0x00153DF0
 // Status: matching
 // Slot 0xA0: the same for a point in world space (transformed into g_viewPoint first).
-__declspec(naked) UINT __stdcall CMGameGL::WorldPointVisibility(D3DVECTOR4 * point) {
-__asm {
-	mov ecx, offset g_viewPoint
-	mov edx, dword ptr [esp + 8]
-	call TransformVertex
-	movss xmm0, dword ptr [ecx + 8]
-	comiss xmm0, g_someMin
-	jbe outside
-	comiss xmm0, g_someMax
-	jae outside
-	call IsPointInView
-	ret 8
-	ALIGN 16
-outside:
-	xor eax, eax
-	ret 8
-	ALIGN 16
-}
+UINT __stdcall CMGameGL::WorldPointVisibility(D3DVECTOR4 * point) {
+	TransformVertex(&g_viewPoint.x, &point->x);
+	if (g_viewPoint.z <= g_someMin || g_viewPoint.z >= g_someMax) {
+		return 0;
+	}
+	return IsPointInView(&g_viewPoint);
 }
 
 // Address: 0x00153E30
@@ -966,52 +811,21 @@ float __stdcall CMGameGL::ProjectRhw(float x) {
 // Address: 0x00154130
 // Status: matching
 // Slot 0x90 (hand written SSE): projects a point in view space to the screen.
-__declspec(naked) void __stdcall CMGameGL::projectHomogeneous(float * out, D3DVECTOR * v) {
-__asm {
-	mov eax, dword ptr [esp + 0xc]
-	mov ecx, dword ptr [esp + 8]
-	mov edx, offset g_someHomogeneousScalingFactorX
-	rcpss xmm2, dword ptr [eax + 8]
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax + 4]
-	mulss xmm0, xmm2
-	mulss xmm1, xmm2
-	mulss xmm0, dword ptr [edx]
-	mulss xmm1, dword ptr [edx + 8]
-	addss xmm0, dword ptr [edx + 4]
-	addss xmm1, dword ptr [edx + 0xc]
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx + 4], xmm1
-	ret 0xc
-	ALIGN 16
-}
+void __stdcall CMGameGL::projectHomogeneous(float * out, D3DVECTOR * v) {
+	float rz = RcpSS(v->z);
+	out[0] = v->x * rz * g_someHomogeneousScalingFactorX + g_viewportCentreX;
+	out[1] = v->y * rz * g_someHomogeneousScalingFactorY + g_viewportCentreY;
 }
 
 // Address: 0x00154180
 // Status: matching
 // Slot 0x94 (hand written SSE): the inverse: a screen position and a depth to view space.
-__declspec(naked) void __stdcall CMGameGL::UnprojectHomogeneous(float * out, float * position, float size) {
-__asm {
-	movss xmm7, dword ptr [esp + 0x10]
-	mov eax, dword ptr [esp + 0xc]
-	mov ecx, dword ptr [esp + 8]
-	mov edx, offset g_someHomogeneousScalingFactorX
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax + 4]
-	subss xmm0, dword ptr [edx + 4]
-	subss xmm1, dword ptr [edx + 0xc]
-	mulss xmm0, dword ptr [esp + 0x10]
-	mulss xmm1, dword ptr [esp + 0x10]
-	rcpss xmm2, dword ptr [edx]
-	rcpss xmm3, dword ptr [edx + 8]
-	mulss xmm0, xmm2
-	mulss xmm1, xmm3
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx + 4], xmm1
-	movss dword ptr [ecx + 8], xmm7
-	ret 0x10
-	ALIGN 16
-}
+void __stdcall CMGameGL::UnprojectHomogeneous(float * out, float * position, float size) {
+	float x = (position[0] - g_viewportCentreX) * size * RcpSS(g_someHomogeneousScalingFactorX);
+	float y = (position[1] - g_viewportCentreY) * size * RcpSS(g_someHomogeneousScalingFactorY);
+	out[0] = x;
+	out[1] = y;
+	out[2] = size;
 }
 
 // Address: 0x001541E0
@@ -1035,35 +849,15 @@ void CMGameGL::SetDefaultViewport(MGLCLASS * params) {
 // Status: matching
 // Transposes the matrix in place. Hand written (asm, no frame) like the SSE helpers around it:
 // the compiled swaps (DWORD and float temporaries, both orders) load or store in another order.
-__declspec(naked) void __fastcall transpose(D3DMATRIX * mat) {
-__asm {
-	mov eax, dword ptr [ecx + 0x4]
-	mov edx, dword ptr [ecx + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x4], edx
-	mov eax, dword ptr [ecx + 0x8]
-	mov edx, dword ptr [ecx + 0x20]
-	mov dword ptr [ecx + 0x20], eax
-	mov dword ptr [ecx + 0x8], edx
-	mov eax, dword ptr [ecx + 0xc]
-	mov edx, dword ptr [ecx + 0x30]
-	mov dword ptr [ecx + 0x30], eax
-	mov dword ptr [ecx + 0xc], edx
-	mov eax, dword ptr [ecx + 0x18]
-	mov edx, dword ptr [ecx + 0x24]
-	mov dword ptr [ecx + 0x24], eax
-	mov dword ptr [ecx + 0x18], edx
-	mov eax, dword ptr [ecx + 0x1c]
-	mov edx, dword ptr [ecx + 0x34]
-	mov dword ptr [ecx + 0x34], eax
-	mov dword ptr [ecx + 0x1c], edx
-	mov eax, dword ptr [ecx + 0x2c]
-	mov edx, dword ptr [ecx + 0x38]
-	mov dword ptr [ecx + 0x38], eax
-	mov dword ptr [ecx + 0x2c], edx
-	ret
-	ALIGN 16
-}
+void __fastcall transpose(D3DMATRIX * mat) {
+	float * m = &mat->_11;
+	for (int r = 0; r < 4; r++) {
+		for (int c = r + 1; c < 4; c++) {
+			float t = m[r * 4 + c];
+			m[r * 4 + c] = m[c * 4 + r];
+			m[c * 4 + r] = t;
+		}
+	}
 }
 
 // Address: 0x001542A0

@@ -2,43 +2,22 @@
 */
 #include "GraphicsInitialize.hpp"
 
+#include <x86intrin.h>
+#include "piii.h"
+
 // Address: 0x00156120
 // Status: matching
 // out = (red, green, blue) of the packed colour, each scaled by (alpha, 1 when it is 0, as a
 // signed byte) / 255 with the reciprocal estimate rcpss.
-__declspec(naked) void __fastcall unpack3Scaled(D3DVECTOR * out, DWORD packed) {
-	__asm {
-		mov eax, 0xFF
-		cvtsi2ss xmm4, eax
-		mov eax, edx
-		shr eax, 0x18
-		test eax, eax
-		jne alphaSet
-		mov eax, 1
-alphaSet:
-		movsx eax, al
-		rcpss xmm4, xmm4
-		cvtsi2ss xmm3, eax
-		mov eax, edx
-		sar eax, 0x10
-		and eax, 0xFF
-		cvtsi2ss xmm0, eax
-		mov eax, edx
-		sar eax, 8
-		and edx, 0xFF
-		and eax, 0xFF
-		mulss xmm3, xmm4
-		cvtsi2ss xmm2, edx
-		cvtsi2ss xmm1, eax
-		mulss xmm0, xmm3
-		mulss xmm1, xmm3
-		mulss xmm2, xmm3
-		movss dword ptr [ecx], xmm0
-		movss dword ptr [ecx + 4], xmm1
-		movss dword ptr [ecx + 8], xmm2
-		ret
-		ALIGN 16
+void __fastcall unpack3Scaled(D3DVECTOR * out, DWORD packed) {
+	DWORD alpha = packed >> 24;
+	if (alpha == 0) {
+		alpha = 1;
 	}
+	float s = (float)(signed char)alpha * Reciprocal(255.0f);
+	out->x = (float)(((int)packed >> 16) & 0xFF) * s;
+	out->y = (float)(((int)packed >> 8) & 0xFF) * s;
+	out->z = (float)(packed & 0xFF) * s;
 }
 
 // Address: 0x00156190

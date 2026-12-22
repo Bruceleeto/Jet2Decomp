@@ -104,7 +104,7 @@ struct IClassFactory : IUnknown {
 	virtual HRESULT __stdcall CreateInstance(IUnknown * outer, const IID & riid, void * * ppvObject) = 0;
 	virtual HRESULT __stdcall LockServer(BOOL lock) = 0;
 };
-extern "C" const IID IID_IUnknown, IID_IClassFactory;
+extern "C" const IID IID_IUnknown, IID_IClassFactory, GUID_NULL;
 #else
 typedef struct IUnknown IUnknown;
 #endif
@@ -633,7 +633,7 @@ typedef struct _XINPUT_GAMEPAD {
 } XINPUT_GAMEPAD;
 typedef struct _XINPUT_RUMBLE { WORD wLeftMotorSpeed, wRightMotorSpeed; } XINPUT_RUMBLE;
 #pragma pack(push, 1)
-typedef struct _XINPUT_CAPABILITIES { BYTE SubType; WORD Reserved; XINPUT_GAMEPAD In; XINPUT_RUMBLE Out; } XINPUT_CAPABILITIES;
+typedef struct _XINPUT_CAPABILITIES { BYTE SubType; WORD Reserved; struct { XINPUT_GAMEPAD Gamepad; } In; struct { XINPUT_RUMBLE Rumble; } Out; } XINPUT_CAPABILITIES;
 #pragma pack(pop)
 typedef struct _XINPUT_STATE { DWORD dwPacketNumber; XINPUT_GAMEPAD Gamepad; } XINPUT_STATE;
 typedef struct _XINPUT_FEEDBACK_HEADER { DWORD dwStatus; HANDLE hEvent; BYTE Reserved[58]; } XINPUT_FEEDBACK_HEADER;

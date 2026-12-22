@@ -267,7 +267,7 @@ void CDemoCamera::Exec0Default() {
 					if (ENTRY.flags & 1) SetTranslateTransformedCoord(PLAYER_POS(target));
 					if (ENTRY.flags & 2) g_lpActMan->EnableSomeExtraDrawListCode();
 					if (ENTRY.flags & 8) {
-						__asm nop
+						
 					}
 					if (ENTRY.flags & 4) RotateY(((CPlayer *)target)->angleY);
 					followedOk = TRUE;

@@ -21,6 +21,8 @@ derived constructor stores the vtable pointer after it.
 
 extern UINT g_vblankCount;
 
+#include <x86intrin.h>
+
 // Address: 0x0015F390
 // Status: matching
 // Slot 3 of the linear curve: sets up the table of keys (the shared initializer) and counts the
@@ -43,61 +45,29 @@ void __stdcall CLinearCurve::DecrementCurveCount() {
 // Address: 0x0015F3D0
 // Status: matching
 // Makes segment `segment` the current one (if the table has it): its two end keys.
-__declspec(naked) void __fastcall SetCurrentSegment(CurveKeys * keys, int segment) {
-__asm {
-	mov eax, dword ptr [ecx+4]
-	cmp eax, edx
-	jle done
-	push ebx
-	mov eax, dword ptr [ecx+0xC]
-	mov ebx, dword ptr [ecx+8]
-	imul edx, eax
-	add ebx, edx
-	add eax, ebx
-	mov dword ptr [ecx+0x10], ebx
-	mov dword ptr [ecx+0x14], eax
-	pop ebx
-done:
-	ret
-}
+void __fastcall SetCurrentSegment(CurveKeys * keys, int segment) {
+	if (keys->last > segment) {
+		BYTE * key = keys->first + (int)segment * keys->stride;
+		keys->key0 = key;
+		keys->key1 = key + keys->stride;
+	}
 }
 
 // Address: 0x0015F3F0
 // Status: matching
 // Linear interpolation of the current segment: out = key0 + (key1 - key0) * t, with the end keys
 // returned without computing at t = 0 and t = 1.
-__declspec(naked) void __fastcall InterpolateLinear(CurveKeys * keys, float * out, float t) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	cmp eax, 0
-	je atstart
-	cmp eax, 0x3f800000
-	je atend
-	movss xmm7, dword ptr [esp+4]
-	mov eax, dword ptr [ecx+0x10]
-	movaps xmm0, [eax]
-	mov eax, dword ptr [ecx+0x14]
-	movaps xmm1, [eax]
-	shufps xmm7, xmm7, 0
-	subps xmm1, xmm0
-	mulps xmm1, xmm7
-	addps xmm0, xmm1
-	movaps [edx], xmm0
-	ret 4
-	ALIGN 16
-atstart:
-	mov eax, dword ptr [ecx+0x10]
-	movaps xmm0, [eax]
-	movaps [edx], xmm0
-	ret 4
-	ALIGN 16
-atend:
-	mov eax, dword ptr [ecx+0x14]
-	movaps xmm0, [eax]
-	movaps [edx], xmm0
-	ret 4
-	ALIGN 16
-}
+void __fastcall InterpolateLinear(CurveKeys * keys, float * out, float t) {
+	DWORD bits = *(DWORD *)&t;
+	if (bits == 0) {
+		_mm_storeu_ps(out, _mm_loadu_ps((float *)keys->key0));
+	} else if (bits == 0x3f800000) {
+		_mm_storeu_ps(out, _mm_loadu_ps((float *)keys->key1));
+	} else {
+		__m128 a = _mm_loadu_ps((float *)keys->key0);
+		__m128 b = _mm_loadu_ps((float *)keys->key1);
+		_mm_storeu_ps(out, _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), _mm_set1_ps(t))));
+	}
 }
 
 // Address: 0x0015F450
@@ -180,135 +150,56 @@ UINT __stdcall CCubicCurveBase::GetSegment() {
 // Address: 0x0015F600
 // Status: matching
 // out = *src (16 bytes)
-__declspec(naked) void __fastcall CopyVector16(float * out, const float * src) {
-__asm {
-	movaps xmm0, [edx]
-	movaps [ecx], xmm0
-	ret
-}
+void __fastcall CopyVector16(float * out, const float * src) {
+	_mm_storeu_ps(out, _mm_loadu_ps(src));
 }
 
 // Address: 0x0015F610
 // Status: matching
 // out = the last key
-__declspec(naked) void __fastcall CopyLastKey(float * out, CurveKeys * keys) {
-__asm {
-	mov eax, dword ptr [edx+4]
-	imul eax, dword ptr [edx+0xC]
-	mov edx, dword ptr [edx+8]
-	add eax, edx
-	movaps xmm0, [eax]
-	movaps [ecx], xmm0
-	ret
-}
+void __fastcall CopyLastKey(float * out, CurveKeys * keys) {
+	_mm_storeu_ps(out, _mm_loadu_ps((float *)(keys->first + (int)(keys->last * (int)keys->stride))));
 }
 
 // Address: 0x0015F630
 // Status: matching
 // Makes segment `segment` the current one: the four keys around it, the first and the last
 // segment repeating their end key.
-__declspec(naked) void __fastcall SetCubicSegment(CurveKeys * keys, int segment) {
-__asm {
-	push ebx
-	mov eax, dword ptr [ecx+4]
-	test edx, edx
-	je atstart
-	dec eax
-	cmp eax, edx
-	je atend
-	jl done
-	mov eax, dword ptr [ecx+0xC]
-	mov ebx, dword ptr [ecx+8]
-	imul edx, eax
-	add ebx, edx
-	mov edx, ebx
-	add edx, eax
-	mov dword ptr [ecx+0x14], ebx
-	mov dword ptr [ecx+0x18], edx
-	sub ebx, eax
-	add edx, eax
-	mov dword ptr [ecx+0x10], ebx
-	mov dword ptr [ecx+0x1C], edx
-	pop ebx
-	ret
-atstart:
-	mov eax, dword ptr [ecx+0xC]
-	mov ebx, dword ptr [ecx+8]
-	imul edx, eax
-	add ebx, edx
-	mov edx, ebx
-	add edx, eax
-	mov dword ptr [ecx+0x10], ebx
-	mov dword ptr [ecx+0x14], ebx
-	mov dword ptr [ecx+0x18], edx
-	add edx, eax
-	mov dword ptr [ecx+0x1C], edx
-	pop ebx
-	ret
-	ALIGN 16
-atend:
-	mov eax, dword ptr [ecx+0xC]
-	mov ebx, dword ptr [ecx+8]
-	imul edx, eax
-	add ebx, edx
-	mov edx, ebx
-	add edx, eax
-	mov dword ptr [ecx+0x14], ebx
-	mov dword ptr [ecx+0x18], edx
-	mov dword ptr [ecx+0x1C], edx
-	sub ebx, eax
-	mov dword ptr [ecx+0x10], ebx
-	pop ebx
-	ret
-	ALIGN 16
-done:
-	pop ebx
-	ret
-}
+void __fastcall SetCubicSegment(CurveKeys * keys, int segment) {
+	int lastSegment = keys->last - 1;
+	int stride = keys->stride;
+	BYTE * key = keys->first + segment * stride;
+	if (segment == 0) {
+		keys->key0 = key;
+		keys->key1 = key;
+		keys->key2 = key + stride;
+		keys->key3 = key + stride * 2;
+	} else if (segment == lastSegment) {
+		keys->key0 = key - stride;
+		keys->key1 = key;
+		keys->key2 = key + stride;
+		keys->key3 = key + stride;
+	} else if (segment < lastSegment) {
+		keys->key0 = key - stride;
+		keys->key1 = key;
+		keys->key2 = key + stride;
+		keys->key3 = key + stride * 2;
+	}
 }
 
 // Address: 0x0015F6B0
 // Status: matching
 // Cubic interpolation of the current segment: out = sum of the four keys, each times its weight
 // from the table at the position 255 * t.
-__declspec(naked) void __fastcall InterpolateCubic(CurveKeys * keys, float * out, float t) {
-__asm {
-	push ebx
-	mov eax, 0xff
-	cvtsi2ss xmm7, eax
-	mulss xmm7, dword ptr [esp+8]
-	cvttss2si eax, xmm7
-	mov ebx, dword ptr [ecx]
-	shl eax, 4
-	movss xmm0, dword ptr [ebx+eax]
-	movss xmm1, dword ptr [ebx+eax+4]
-	movss xmm2, dword ptr [ebx+eax+8]
-	movss xmm3, dword ptr [ebx+eax+0xC]
-	shufps xmm0, xmm0, 0
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	shufps xmm3, xmm3, 0
-	mov eax, dword ptr [ecx+0x10]
-	mov ebx, dword ptr [ecx+0x14]
-	movaps xmm4, [eax]
-	movaps xmm5, [ebx]
-	mov eax, dword ptr [ecx+0x18]
-	mov ebx, dword ptr [ecx+0x1C]
-	movaps xmm6, [eax]
-	movaps xmm7, [ebx]
-	prefetchnta [edx]
-	mulps xmm4, xmm0
-	mulps xmm5, xmm1
-	mulps xmm6, xmm2
-	mulps xmm7, xmm3
-	addps xmm4, xmm5
-	addps xmm6, xmm7
-	addps xmm4, xmm6
-	movaps [edx], xmm4
-	pop ebx
-	ret 4
-	ALIGN 16
-}
+void __fastcall InterpolateCubic(CurveKeys * keys, float * out, float t) {
+	int i = _mm_cvtt_ss2si(_mm_set_ss(255.0f * t));
+	const float * w = keys->weights + i * 4;
+	__m128 r = _mm_add_ps(
+		_mm_add_ps(_mm_mul_ps(_mm_loadu_ps((float *)keys->key0), _mm_set1_ps(w[0])),
+		           _mm_mul_ps(_mm_loadu_ps((float *)keys->key1), _mm_set1_ps(w[1]))),
+		_mm_add_ps(_mm_mul_ps(_mm_loadu_ps((float *)keys->key2), _mm_set1_ps(w[2])),
+		           _mm_mul_ps(_mm_loadu_ps((float *)keys->key3), _mm_set1_ps(w[3]))));
+	_mm_storeu_ps(out, r);
 }
 
 // Address: 0x0015F730
@@ -433,12 +324,8 @@ UINT __cdecl getVblankCount() {
 // Address: 0x0015FA20
 // Status: matching
 // Assembly: the fill behind its ret is the assembler's (a jmp over a lea), not the compiler's nops.
-__declspec(naked) ULONGLONG __cdecl rdtsc() {
-__asm {
-	rdtsc
-	ret
-	ALIGN 16
-}
+ULONGLONG __cdecl rdtsc() {
+	return __rdtsc();
 }
 
 // Address: 0x0015FA30

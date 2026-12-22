@@ -8,10 +8,6 @@ and the function that throws two of them.
 #include "ThrownPickup.hpp"
 #include "../../MUSASHI/MMath.hpp"
 
-// The original treats PopMatrix as a function that cannot throw (the unwind state
-// is not reset before the call at the end of 0x000C6950).
-// Layout: stand-in (PopMatrix is declared again with throw() for this file alone, only for the unwind state of one call)
-void __fastcall PopMatrix() throw();
 
 // Address: 0x000C6690
 // Status: matching

@@ -5,6 +5,8 @@ The object after CDrawBuffer: the order the compiler emits CDrawBuffer in ends t
 #include "CDrawBuffer.hpp"
 
 
+#include <x86intrin.h>
+
 // 16-byte comparison of two interface ids (the compiler expands it to repe cmpsd)
 static inline BOOL SameIID(const IID * a, const IID * b) {
 	return memcmp(a, b, sizeof(IID)) == 0;
@@ -197,13 +199,13 @@ HRESULT __stdcall WriteSmoothNormals(void * unused, CVertexBuffer * buffer, DWOR
 // Sets up the key descriptor for `count` keys at `points` (16 byte aligned, at least 4 keys): stores the SSE
 // control register and refuses (0x8000FFFF) when exception bits 13-14 are set.
 HRESULT __stdcall CurveBase::InitKeys(void * points, UINT stride, UINT count) {
-	__asm { stmxcsr dword ptr [g_mxcsr] }
+	g_mxcsr = _mm_getcsr();
 	if (g_mxcsr & 0x6000) {
 		return 0x8000FFFF;
 	}
-	if (points != NULL && (stride & 3) == 0 && ((DWORD)points & 0xF) == 0) {
+	if (points != NULL && (stride & 3) == 0 && ((UINT)points & 0xF) == 0) {
 		if (count >= 4) {
-			this->keys = (CurveKeys *)(((DWORD)this->keyBuffer + 31) & ~31);
+			this->keys = (CurveKeys *)(((UINT)this + 0x1F) & ~(UINT)0x1F);
 			memset(this->keys, 0, sizeof(CurveKeys));
 			this->keys->weights = NULL;
 			this->keys->last = count - 1;

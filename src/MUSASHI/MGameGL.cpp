@@ -143,6 +143,8 @@ CMGameGL::CMGameGL() throw() {
 	this->refCnt = 0;
 }
 
+
+
 // Address: 0x0014CF00
 // Status: matching
 ULONG __stdcall CMGameGL::AddRef() {
@@ -736,62 +738,24 @@ extern float g_shaderProduct[16];
 // Hand written SSE (asm): the diagonal products of two 4x4 matrices in shader constant layout. Taking the matrices in ecx and edx (the stack variable of
 // SetShaderConstant that holds the world matrix, and the matrix of the device). Returns the output.
 float * __fastcall MultiplyForShader(float * a, float * b) {
-__asm {
-	mov eax, offset g_shaderProduct
-	prefetchnta [eax]
-	prefetchnta [eax + 0x20]
-	movss xmm0, [edx]
-	movss xmm1, [edx + 4]
-	movss xmm2, [edx + 8]
-	movss xmm3, xmm2
-	mulss xmm0, [ecx]
-	mulss xmm1, [ecx + 0x14]
-	mulss xmm2, [ecx + 0x28]
-	mulss xmm3, [ecx + 0x2c]
-	movss [eax], xmm0
-	movss [eax + 0x10], xmm1
-	movss [eax + 0x20], xmm2
-	movss [eax + 0x30], xmm3
-	movss xmm0, [edx + 0x10]
-	movss xmm1, [edx + 0x14]
-	movss xmm2, [edx + 0x18]
-	movss xmm3, xmm2
-	mulss xmm0, [ecx]
-	mulss xmm1, [ecx + 0x14]
-	mulss xmm2, [ecx + 0x28]
-	mulss xmm3, [ecx + 0x2c]
-	movss [eax + 4], xmm0
-	movss [eax + 0x14], xmm1
-	movss [eax + 0x24], xmm2
-	movss [eax + 0x34], xmm3
-	movss xmm0, [edx + 0x20]
-	movss xmm1, [edx + 0x24]
-	movss xmm2, [edx + 0x28]
-	movss xmm3, xmm2
-	mulss xmm0, [ecx]
-	mulss xmm1, [ecx + 0x14]
-	mulss xmm2, [ecx + 0x28]
-	mulss xmm3, [ecx + 0x2c]
-	movss [eax + 8], xmm0
-	movss [eax + 0x18], xmm1
-	movss [eax + 0x28], xmm2
-	movss [eax + 0x38], xmm3
-	movss xmm0, [edx + 0x30]
-	movss xmm1, [edx + 0x34]
-	movss xmm2, [edx + 0x38]
-	movss xmm3, xmm2
-	mulss xmm0, [ecx]
-	mulss xmm1, [ecx + 0x14]
-	mulss xmm2, [ecx + 0x28]
-	mulss xmm3, [ecx + 0x2c]
-	addss xmm0, [ecx + 0x30]
-	addss xmm1, [ecx + 0x34]
-	addss xmm2, [ecx + 0x38]
-	movss [eax + 0xc], xmm0
-	movss [eax + 0x1c], xmm1
-	movss [eax + 0x2c], xmm2
-	movss [eax + 0x3c], xmm3
-}
+	float * out = g_shaderProduct;
+	for (int r = 0; r < 4; r++) {
+		const float * row = b + r * 4;
+		float x = row[0] * a[0];
+		float y = row[1] * a[5];
+		float z = row[2] * a[10];
+		float w = row[2] * a[11];
+		if (r == 3) {
+			x += a[12];
+			y += a[13];
+			z += a[14];
+		}
+		out[r] = x;
+		out[4 + r] = y;
+		out[8 + r] = z;
+		out[12 + r] = w;
+	}
+	return out;
 }
 
 // Scratch for the shader constants (four vectors at 0x00264C60, and the material products

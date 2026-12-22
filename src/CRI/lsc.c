@@ -298,8 +298,9 @@ void LSC_SetLpFlg(LSC *lsc, Sint32 flg)
 
 // Address: 0x0013C850
 // Status: matching
-void LSC_Destroy(LSC *lsc)
+void LSC_Destroy(void *obj)
 {
+	LSC *lsc = (LSC *)obj;
 	if (lsc != 0) {
 		LSC_Stop(lsc);
 		lsc->used = 0;

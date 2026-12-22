@@ -35,6 +35,8 @@ slot (RefillCopy needs two variables for the two VirtualProtect results).
 #include "fold_CDrawBuffer.h"
 #include "CDrawBuffer.hpp"
 
+#include <x86intrin.h>
+
 static inline BOOL SameIID(const IID * a, const IID * b) {
 	return memcmp(a, b, sizeof(IID)) == 0;
 }
@@ -1377,32 +1379,14 @@ ULONG __stdcall CBufferEntryList::AddRef() {
 // Status: matching
 // Copies `rows` rows of 16 bytes from `source` (`stride` bytes apart) to `dest`, two at a time
 // (an odd count starts with one); both addresses must be 16 byte aligned. Hand written SSE (asm).
-__declspec(naked) void CopyRows(void * dest, const void * source, UINT rows, int stride) {
-__asm {
-	push ebx
-	mov eax, [esp + 8]
-	mov ebx, [esp + 0xC]
-	mov ecx, [esp + 0x10]
-	mov edx, [esp + 0x14]
-	test ecx, 1
-	je pairs
-	movaps xmm0, [ebx]
-	movaps [eax], xmm0
-	add ebx, edx
-	add eax, 0x10
-	dec ecx
-pairs:
-	movaps xmm0, [ebx]
-	movaps xmm1, [ebx + edx]
-	movaps [eax], xmm0
-	movaps [eax + 0x10], xmm1
-	lea ebx, [ebx + edx*2]
-	add eax, 0x20
-	sub ecx, 2
-	jne pairs
-	pop ebx
-	ret
-}
+void CopyRows(void * dest, const void * source, UINT rows, int stride) {
+	float * d = (float *)dest;
+	const BYTE * s = (const BYTE *)source;
+	for (; rows; rows--) {
+		_mm_storeu_ps(d, _mm_loadu_ps((const float *)s));
+		s += stride;
+		d += 4;
+	}
 }
 
 // Address: 0x00158E30

@@ -3,7 +3,7 @@ Smilebit's MUSASHI math library: the random number generator, vector arithmetic 
 assembly, the 4096-entry sine/cosine table indexed by 16-bit angles (the 0x10000 = full circle
 unit of the game) and a few scalar helpers. Object 0x0014C2A0-0x0014CDAF.
 
-Like MMatrix, the vector routines are hand-written assembly (hence __asm and
+Like MMatrix, the vector routines were hand-written assembly (hence __asm and
 __declspec(naked): the register use and the early `ret N` are the author's); the ones that
 look like plain C (SeedRandom, Random, Sin, Cos, the table and library setup) are C++.
 Every asm routine ends in `ALIGN 16`: the original pads each of them with the assembler's
@@ -79,6 +79,22 @@ float g_floatResults[8] = { 0 };
 // Address: 0x00264BD4
 unsigned int g_scratchState_MAYBE = 0;
 
+#include <x86intrin.h>
+#include "piii.h"
+#include <math.h>
+
+static inline float Rsqrt(float x) { return ReciprocalSqrt(x); }
+static inline float Rcp(float x) { return Reciprocal(x); }
+static inline int RoundSS(float x) { return _mm_cvtss_si32(_mm_set_ss(x)); }
+static inline float Result(float x) { g_floatResults[0] = x; return x; }
+
+// The x87's fistp rounds to the nearest, the even of two
+static inline int Fistp(double x) {
+	int r = (int)nearbyint(x);
+	*(int *)&g_floatResults[0] = r;
+	return r;
+}
+
 // Address: 0x0014C2A0
 // Status: matching
 void __cdecl SeedRandom(unsigned int seed) {
@@ -89,597 +105,222 @@ void __cdecl SeedRandom(unsigned int seed) {
 // Status: matching
 // A linear congruential generator: steps the state forward and returns a value on [0, 2^15).
 // Assembly like FRandom: the fill behind its ret is the assembler's (a jmp over a lea), not the compiler's nops.
-__declspec(naked) unsigned int __cdecl Random() {
-__asm {
-	mov eax, dword ptr [g_dwRandom]
-	imul eax, eax, 0x55
-	add eax, 0x7f
-	mov dword ptr [g_dwRandom], eax
-	and eax, 0x7fff
-	ret
-	ALIGN 16
-}
+unsigned int __cdecl Random() {
+	g_dwRandom = g_dwRandom * 0x55 + 0x7f;
+	return g_dwRandom & 0x7fff;
 }
 
 // Address: 0x0014C2D0
 // Status: matching
-__declspec(naked) float __cdecl FRandom() {
-__asm {
-	mov eax, dword ptr [g_dwRandom]
-	imul eax, eax, 0x55
-	add eax, 0x7f
-	mov dword ptr [g_dwRandom], eax
-	and eax, 0xffff
-	mov dword ptr [g_floatResults], eax
-	fild dword ptr [g_floatResults]
-	fmul dword ptr [g_inv65536]
-	ret
-	ALIGN 16
-}
+float __cdecl FRandom() {
+	g_dwRandom = g_dwRandom * 0x55 + 0x7f;
+	*(unsigned int *)&g_floatResults[0] = g_dwRandom & 0xffff;   // the original's fild reads it from there
+	return (float)(int)(g_dwRandom & 0xffff) * g_inv65536;
 }
 
 // Address: 0x0014C300
 // Status: matching
-__declspec(naked) void __fastcall vSum(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	addss xmm0, dword ptr [eax]
-	addss xmm1, dword ptr [eax+4]
-	addss xmm2, dword ptr [eax+8]
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret 4
-	ALIGN 16
-}
+void __fastcall vSum(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v) {
+	float x = u->x + v->x, y = u->y + v->y, z = u->z + v->z;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C340
 // Status: matching
-__declspec(naked) void __fastcall vAdd(D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	addss xmm0, dword ptr [edx]
-	addss xmm1, dword ptr [edx+4]
-	addss xmm2, dword ptr [edx+8]
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret
-	ALIGN 16
-}
+void __fastcall vAdd(D3DVECTOR * u, D3DVECTOR * v) {
+	u->x += v->x; u->y += v->y; u->z += v->z;
 }
 
 // Address: 0x0014C370
 // Status: matching
-__declspec(naked) void __fastcall vProd(D3DVECTOR * out, D3DVECTOR * v, float a) {
-__asm {
-	movss xmm7, dword ptr [esp+4]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	mulss xmm0, xmm7
-	mulss xmm1, xmm7
-	mulss xmm2, xmm7
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret 4
-	ALIGN 16
-}
+void __fastcall vProd(D3DVECTOR * out, D3DVECTOR * v, float a) {
+	float x = v->x * a, y = v->y * a, z = v->z * a;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C3B0
 // Status: matching
-__declspec(naked) void __fastcall vVecProd(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	movss xmm4, dword ptr [eax]
-	movss xmm5, dword ptr [eax+4]
-	movss xmm6, dword ptr [eax+8]
-	movss xmm7, xmm1
-	mulss xmm1, xmm6
-	mulss xmm6, xmm0
-	mulss xmm0, xmm5
-	mulss xmm5, xmm2
-	mulss xmm2, xmm4
-	mulss xmm4, xmm7
-	subss xmm1, xmm5
-	subss xmm2, xmm6
-	subss xmm0, xmm4
-	movss dword ptr [ecx], xmm1
-	movss dword ptr [ecx+4], xmm2
-	movss dword ptr [ecx+8], xmm0
-	ret 4
-	ALIGN 16
-}
+void __fastcall vVecProd(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v) {
+	float x = u->y * v->z - v->y * u->z;
+	float y = u->z * v->x - v->z * u->x;
+	float z = u->x * v->y - v->x * u->y;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C410
 // Status: matching
-__declspec(naked) void __fastcall vNormalized(D3DVECTOR * out, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	movss xmm4, xmm0
-	mulss xmm0, xmm0
-	movss xmm5, xmm1
-	mulss xmm1, xmm1
-	movss xmm6, xmm2
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	rsqrtss xmm0, xmm0
-	mulss xmm4, xmm0
-	mulss xmm5, xmm0
-	mulss xmm6, xmm0
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-	ret
-	ALIGN 16
-}
+void __fastcall vNormalized(D3DVECTOR * out, D3DVECTOR * v) {
+	float r = Rsqrt(v->x * v->x + v->y * v->y + v->z * v->z);
+	float x = v->x * r, y = v->y * r, z = v->z * r;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C460
 // Status: matching
-__declspec(naked) float __fastcall vNormalizedEx(D3DVECTOR * out, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	movss xmm4, xmm0
-	mulss xmm0, xmm0
-	movss xmm5, xmm1
-	mulss xmm1, xmm1
-	movss xmm6, xmm2
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	sqrtss xmm1, xmm0
-	rsqrtss xmm0, xmm0
-	movss dword ptr [g_floatResults], xmm1
-	mulss xmm4, xmm0
-	mulss xmm5, xmm0
-	mulss xmm6, xmm0
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall vNormalizedEx(D3DVECTOR * out, D3DVECTOR * v) {
+	float n = v->x * v->x + v->y * v->y + v->z * v->z;
+	float length = sqrtf(n);
+	float r = Rsqrt(n);
+	float x = v->x * r, y = v->y * r, z = v->z * r;
+	out->x = x; out->y = y; out->z = z;
+	return Result(length);
 }
 
 // Address: 0x0014C4C0
 // Status: matching
-__declspec(naked) void __fastcall vDiff(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	subss xmm0, dword ptr [eax]
-	subss xmm1, dword ptr [eax+4]
-	subss xmm2, dword ptr [eax+8]
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret 4
-	ALIGN 16
-}
+void __fastcall vDiff(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v) {
+	float x = u->x - v->x, y = u->y - v->y, z = u->z - v->z;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C500
 // Status: matching
-__declspec(naked) void __fastcall vSub(D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+4]
-	subss xmm2, dword ptr [edx+8]
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret
-	ALIGN 16
-}
+void __fastcall vSub(D3DVECTOR * u, D3DVECTOR * v) {
+	u->x -= v->x; u->y -= v->y; u->z -= v->z;
 }
 
 // Address: 0x0014C530
 // Status: matching
-__declspec(naked) float __fastcall vDist(D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+4]
-	subss xmm2, dword ptr [edx+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	sqrtss xmm0, xmm0
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall vDist(D3DVECTOR * u, D3DVECTOR * v) {
+	float x = u->x - v->x, y = u->y - v->y, z = u->z - v->z;
+	return Result(sqrtf(x * x + y * y + z * z));
 }
 
 // Address: 0x0014C580
 // Status: matching
-__declspec(naked) float __fastcall vDistSquared(D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+4]
-	subss xmm2, dword ptr [edx+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall vDistSquared(D3DVECTOR * u, D3DVECTOR * v) {
+	float x = u->x - v->x, y = u->y - v->y, z = u->z - v->z;
+	return Result(x * x + y * y + z * z);
 }
 
 // Address: 0x0014C5C0
 // Status: matching
-__declspec(naked) void __fastcall vMultNorm(D3DVECTOR * out, D3DVECTOR * v, float a) {
-__asm {
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	movss xmm3, dword ptr [esp+4]
-	movss xmm4, xmm0
-	mulss xmm0, xmm0
-	movss xmm5, xmm1
-	mulss xmm1, xmm1
-	movss xmm6, xmm2
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	rsqrtss xmm0, xmm0
-	mulss xmm0, xmm3
-	mulss xmm4, xmm0
-	mulss xmm5, xmm0
-	mulss xmm6, xmm0
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-	ret 4
-	ALIGN 16
-}
+void __fastcall vMultNorm(D3DVECTOR * out, D3DVECTOR * v, float a) {
+	float r = Rsqrt(v->x * v->x + v->y * v->y + v->z * v->z) * a;
+	float x = v->x * r, y = v->y * r, z = v->z * r;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C620
 // Status: matching
-__declspec(naked) float __fastcall Sin(int x) {
-__asm {
-	mov eax, dword ptr [s_lpSinCosTable]
-	and ecx, 0xffff
-	sar ecx, 4
-	fld dword ptr [eax+ecx*8]
-	ret
-	ALIGN 16
-}
+float __fastcall Sin(int x) {
+	return s_lpSinCosTable[(x & 0xffff) >> 4].sin;
 }
 
 // Address: 0x0014C640
 // Status: matching
-__declspec(naked) float __fastcall Cos(int x) {
-__asm {
-	mov eax, dword ptr [s_lpSinCosTable]
-	and ecx, 0xffff
-	sar ecx, 4
-	fld dword ptr [eax+ecx*8+4]
-	ret
-	ALIGN 16
-}
+float __fastcall Cos(int x) {
+	return s_lpSinCosTable[(x & 0xffff) >> 4].cos;
 }
 
 // Address: 0x0014C660
 // Status: matching
-__declspec(naked) float __fastcall Tan(int x) {
-__asm {
-	mov eax, dword ptr [s_lpSinCosTable]
-	and ecx, 0xffff
-	sar ecx, 4
-	movss xmm0, dword ptr [eax+ecx*8]
-	rcpss xmm1, dword ptr [eax+ecx*8+4]
-	mulss xmm0, xmm1
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall Tan(int x) {
+	MGLSINCOS * e = &s_lpSinCosTable[(x & 0xffff) >> 4];
+	return Result(e->sin * Rcp(e->cos));
 }
 
 // Address: 0x0014C690
 // Status: matching
-__declspec(naked) int __cdecl rint(float x) {
-__asm {
-	cvtss2si eax, dword ptr [esp+4]
-	ret
-	ALIGN 16
-}
+int __cdecl rint(float x) {
+	return RoundSS(x);
 }
 
 // Address: 0x0014C6A0
 // Status: matching
-__declspec(naked) int __cdecl tint(float x) {
-__asm {
-	cvttss2si eax, dword ptr [esp+4]
-	ret
-	ALIGN 16
-}
+int __cdecl tint(float x) {
+	return _mm_cvtt_ss2si(_mm_set_ss(x));
 }
 
 // Address: 0x0014C6B0
 // Status: matching
-__declspec(naked) float __fastcall vNorm(D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	sqrtss xmm0, xmm0
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall vNorm(D3DVECTOR * v) {
+	return Result(sqrtf(v->x * v->x + v->y * v->y + v->z * v->z));
 }
 
 // Address: 0x0014C6F0
 // Status: matching
-__declspec(naked) float __fastcall vNormSquared(D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall vNormSquared(D3DVECTOR * v) {
+	return Result(v->x * v->x + v->y * v->y + v->z * v->z);
 }
 
 // Address: 0x0014C730
 // Status: matching
-__declspec(naked) void __fastcall vAddProd(D3DVECTOR * u, D3DVECTOR * v, float a) {
-__asm {
-	movss xmm7, dword ptr [esp+4]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	mulss xmm0, xmm7
-	mulss xmm1, xmm7
-	mulss xmm2, xmm7
-	addss xmm0, dword ptr [ecx]
-	addss xmm1, dword ptr [ecx+4]
-	addss xmm2, dword ptr [ecx+8]
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret 4
-	ALIGN 16
-}
+void __fastcall vAddProd(D3DVECTOR * u, D3DVECTOR * v, float a) {
+	u->x += v->x * a; u->y += v->y * a; u->z += v->z * a;
 }
 
 // Address: 0x0014C770
 // Status: matching
-__declspec(naked) int __cdecl ACos(float x) {
-__asm {
-	fld dword ptr [esp+4]
-	fld1
-	fld st(1)
-	fmul st(0), st(0)
-	fsubp st(1), st(0)
-	fsqrt
-	fpatan
-	fmul dword ptr [g_radToU16Angle1]
-	fistp dword ptr [g_floatResults]
-	mov eax, dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+int __cdecl ACos(float x) {
+	double d = x;
+	return Fistp(atan2(d, sqrt(1.0 - d * d)) * g_radToU16Angle1);
 }
 
 // Address: 0x0014C7A0
 // Status: matching
-__declspec(naked) int __cdecl ASin(float x) {
-__asm {
-	fld dword ptr [esp+4]
-	fld1
-	fld st(1)
-	fmul st(0), st(0)
-	fsubp st(1), st(0)
-	fsqrt
-	fxch st(1)
-	fpatan
-	fmul dword ptr [g_radToU16Angle2]
-	fistp dword ptr [g_floatResults]
-	mov eax, dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+int __cdecl ASin(float x) {
+	double d = x;
+	return Fistp(atan2(sqrt(1.0 - d * d), d) * g_radToU16Angle2);
 }
 
 // Address: 0x0014C7D0
 // Status: matching
-__declspec(naked) int __cdecl ATan(float x, float y) {
-__asm {
-	fld dword ptr [esp+4]
-	fld dword ptr [esp+8]
-	fpatan
-	fmul dword ptr [g_radToU16Angle3]
-	fistp dword ptr [g_floatResults]
-	mov eax, dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+int __cdecl ATan(float x, float y) {
+	return Fistp(atan2((double)x, (double)y) * g_radToU16Angle3);
 }
 
 // Address: 0x0014C7F0
 // Status: matching
-__declspec(naked) float __cdecl FAbs(float x) {
-__asm {
-	fld dword ptr [esp+4]
-	fabs
-	ret
-	ALIGN 16
-}
+float __cdecl FAbs(float x) {
+	return fabsf(x);
 }
 
 // Address: 0x0014C800
 // Status: matching
-__declspec(naked) float __fastcall vDot(D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	fld dword ptr [ecx]
-	fmul dword ptr [edx]
-	fld dword ptr [ecx+4]
-	fmul dword ptr [edx+4]
-	fld dword ptr [ecx+8]
-	fmul dword ptr [edx+8]
-	fxch st(2)
-	faddp st(1), st(0)
-	faddp st(1), st(0)
-	ret
-	ALIGN 16
-}
+float __fastcall vDot(D3DVECTOR * u, D3DVECTOR * v) {
+	return (float)((double)u->x * v->x + (double)u->y * v->y + (double)u->z * v->z);
 }
 
 // Address: 0x0014C820
 // Status: matching
-__declspec(naked) float __cdecl FSqrt(float x) {
-__asm {
-	sqrtss xmm0, dword ptr [esp+4]
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __cdecl FSqrt(float x) {
+	return Result(sqrtf(x));
 }
 
 // Address: 0x0014C840
 // Status: matching
-__declspec(naked) int __fastcall max(int x, int y) {
-__asm {
-	mov eax, edx
-	cmp ecx, edx
-	cmovg eax, ecx
-	ret
-	ALIGN 16
-}
+int __fastcall max(int x, int y) {
+	return x > y ? x : y;
 }
 
 // Address: 0x0014C850
 // Status: matching
-__declspec(naked) float __cdecl fmax(float x, float y) {
-__asm {
-	fld dword ptr [esp+4]
-	fld dword ptr [esp+8]
-	fcom st(1)
-	xor eax, eax
-	fnstsw ax
-	test ah, 1
-	fcmovne st(0), st(1)
-	fxch st(1)
-	fstp st(0)
-	ret
-	ALIGN 16
-}
+float __cdecl fmax(float x, float y) {
+	return y < x ? x : y;
 }
 
 // Address: 0x0014C870
 // Status: matching
-__declspec(naked) float __cdecl fmin(float x, float y) {
-__asm {
-	fld dword ptr [esp+4]
-	fld dword ptr [esp+8]
-	fcom st(1)
-	xor eax, eax
-	fnstsw ax
-	test ah, 1
-	fcmove st(0), st(1)
-	fxch st(1)
-	fstp st(0)
-	ret
-	ALIGN 16
-}
+float __cdecl fmin(float x, float y) {
+	return y < x ? y : x;
 }
 
 // Address: 0x0014C890
 // Status: matching
 // It subtracts x from y, scales the difference by z and adds x back afterwards. Assembly like
 // vSubScaleAdd: the fill behind its ret is the assembler's (a jmp over a lea), not the compiler's nops.
-__declspec(naked) float __cdecl sub_scale_add(float x, float y, float z) {
-__asm {
-	fld dword ptr [esp+8]
-	fsub dword ptr [esp+4]
-	fmul dword ptr [esp+0xc]
-	fadd dword ptr [esp+4]
-	ret
-	ALIGN 16
-}
+float __cdecl sub_scale_add(float x, float y, float z) {
+	return (float)(((double)y - x) * z + x);
 }
 
 // Address: 0x0014C8B0
 // Status: matching
-__declspec(naked) void __fastcall vSubScaleAdd(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v, float a) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm7, dword ptr [esp+8]
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax+4]
-	movss xmm2, dword ptr [eax+8]
-	movss xmm4, dword ptr [edx]
-	movss xmm5, dword ptr [edx+4]
-	movss xmm6, dword ptr [edx+8]
-	subss xmm0, xmm4
-	subss xmm1, xmm5
-	subss xmm2, xmm6
-	mulss xmm0, xmm7
-	mulss xmm1, xmm7
-	mulss xmm2, xmm7
-	addss xmm0, xmm4
-	addss xmm1, xmm5
-	addss xmm2, xmm6
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret 8
-	ALIGN 16
-}
+void __fastcall vSubScaleAdd(D3DVECTOR * out, D3DVECTOR * u, D3DVECTOR * v, float a) {
+	float x = (v->x - u->x) * a + u->x;
+	float y = (v->y - u->y) * a + u->y;
+	float z = (v->z - u->z) * a + u->z;
+	out->x = x; out->y = y; out->z = z;
 }
 
 // Address: 0x0014C910
@@ -693,22 +334,12 @@ int __cdecl InitializeSinCos() {
 	MGLSINCOS * table = (MGLSINCOS *)VirtualAlloc(0, 0x8000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 	if (table != 0) {
 		MGLSINCOS * entry = table;
-		float pi = 0.0f;
-		__asm fldpi
-		__asm fstp pi
+		float pi = 3.14159265358979323846f;
 		unsigned int angle = 0;
 		do {
-			float s = 0.0f;
-			float c = 0.0f;
 			float a = (float)angle * pi * 3.0517578e-05f;
-			__asm {
-				fld a
-				fsincos
-				mov eax, pi
-				mov ecx, dword ptr [esp+4]
-				fstp c
-				fstp s
-			}
+			float s = (float)sin((double)a);
+			float c = (float)cos((double)a);
 			if (s < epsilon_pos && s > epsilon_neg) {
 				s = 0.0f;
 			} else if (s < g_snapOneHigh && s > g_snapOneLow) {
@@ -782,202 +413,79 @@ unsigned int __stdcall MMath_ImportLibrary(SMMathExport * lib) {
 
 // Address: 0x0014CB60
 // Status: matching
-__declspec(naked) float __fastcall DistanceXZ(float * u, float * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+8]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	addss xmm0, xmm1
-	sqrtss xmm0, xmm0
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall DistanceXZ(float * u, float * v) {
+	float x = u[0] - v[0], z = u[2] - v[2];
+	return Result(sqrtf(x * x + z * z));
 }
 
 // Address: 0x0014CBA0
 // Status: matching
-__declspec(naked) float __fastcall DistanceSquaredXZ(D3DVECTOR * u, D3DVECTOR * v) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+8]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	addss xmm0, xmm1
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __fastcall DistanceSquaredXZ(D3DVECTOR * u, D3DVECTOR * v) {
+	float x = u->x - v->x, z = u->z - v->z;
+	return Result(x * x + z * z);
 }
 
 // Address: 0x0014CBD0
 // Status: matching
-__declspec(naked) int __fastcall LerpColour(int a, int b, float t) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	mov eax, ecx
-	mov ebx, eax
-	mov ecx, eax
-	mov esi, edx
-	mov edi, edx
-	and eax, 0xff0000
-	and ebx, 0xff00
-	and ecx, 0xff
-	and edx, 0xff0000
-	and esi, 0xff00
-	and edi, 0xff
-	sub edx, eax
-	sub esi, ebx
-	sub edi, ecx
-	movss xmm3, dword ptr [esp+0x10]
-	cvtsi2ss xmm0, edx
-	cvtsi2ss xmm1, esi
-	cvtsi2ss xmm2, edi
-	mulss xmm0, xmm3
-	mulss xmm1, xmm3
-	mulss xmm2, xmm3
-	cvtss2si edx, xmm0
-	cvtss2si esi, xmm1
-	cvtss2si edi, xmm2
-	add eax, edx
-	add ebx, esi
-	add ecx, edi
-	and eax, 0xff0000
-	and ebx, 0xff00
-	and ecx, 0xff
-	or eax, ebx
-	or eax, ecx
-	pop edi
-	pop esi
-	pop ebx
-	ret 4
-	ALIGN 16
-}
+int __fastcall LerpColour(int a, int b, float t) {
+	int r = a & 0xff0000, g = a & 0xff00, bl = a & 0xff;
+	int dr = (b & 0xff0000) - r, dg = (b & 0xff00) - g, db = (b & 0xff) - bl;
+	r += RoundSS((float)dr * t);
+	g += RoundSS((float)dg * t);
+	bl += RoundSS((float)db * t);
+	return (r & 0xff0000) | (g & 0xff00) | (bl & 0xff);
 }
 
 // Address: 0x0014CC60
 // Status: matching
-__declspec(naked) int __fastcall clamp(int x, int min, int max) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	cmp eax, ecx
-	cmovg eax, ecx
-	cmp eax, edx
-	cmovl eax, edx
-	ret 4
-	ALIGN 16
-}
+int __fastcall clamp(int x, int min, int max) {
+	int r = max;
+	if (r > x) r = x;
+	if (r < min) r = min;
+	return r;
 }
 
 // Address: 0x0014CC80
 // Status: matching
-__declspec(naked) int __fastcall ClampUnsigned(int x, int y, int z) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	cmp eax, ecx
-	cmova eax, ecx
-	cmp eax, edx
-	cmovb eax, edx
-	ret 4
-	ALIGN 16
-}
+int __fastcall ClampUnsigned(int x, int y, int z) {
+	unsigned int r = (unsigned int)z;
+	if (r > (unsigned int)x) r = (unsigned int)x;
+	if (r < (unsigned int)y) r = (unsigned int)y;
+	return (int)r;
 }
 
 // Address: 0x0014CCA0
 // Status: matching
-__declspec(naked) float __cdecl FSat(float x, float min, float max) {
-__asm {
-	movss xmm0, dword ptr [esp+4]
-	maxss xmm0, dword ptr [esp+8]
-	minss xmm0, dword ptr [esp+0xc]
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __cdecl FSat(float x, float min, float max) {
+	return Result(_mm_cvtss_f32(_mm_min_ss(_mm_max_ss(_mm_set_ss(x), _mm_set_ss(min)), _mm_set_ss(max))));
 }
 
 // Address: 0x0014CCD0
 // Status: matching
-__declspec(naked) int __cdecl DegreesToAngle(float degrees) {
-__asm {
-	movss xmm0, dword ptr [esp+4]
-	mulss xmm0, dword ptr [g_degreesToAngle]
-	cvtss2si eax, xmm0
-	ret
-	ALIGN 16
-}
+int __cdecl DegreesToAngle(float degrees) {
+	return RoundSS(degrees * g_degreesToAngle);
 }
 
 // Address: 0x0014CCF0
 // Status: matching
-__declspec(naked) void __fastcall RotateVectorY(float * out, float * v, int angle) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	sar eax, 1
-	and eax, 0x7ff8
-	add eax, dword ptr [s_lpSinCosTable]
-	movss xmm0, dword ptr [edx+8]
-	mulss xmm0, dword ptr [eax]
-	movss xmm3, dword ptr [edx]
-	mulss xmm3, dword ptr [eax+4]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	mulss xmm2, dword ptr [eax+4]
-	movss xmm4, dword ptr [edx]
-	mulss xmm4, dword ptr [eax]
-	addss xmm0, xmm3
-	subss xmm2, xmm4
-	movss dword ptr [ecx], xmm0
-	movss dword ptr [ecx+4], xmm1
-	movss dword ptr [ecx+8], xmm2
-	ret 4
-	ALIGN 16
-}
+void __fastcall RotateVectorY(float * out, float * v, int angle) {
+	MGLSINCOS * e = (MGLSINCOS *)((BYTE *)s_lpSinCosTable + ((angle >> 1) & 0x7ff8));
+	float x = v[2] * e->sin + v[0] * e->cos;
+	float y = v[1];
+	float z = v[2] * e->cos - v[0] * e->sin;
+	out[0] = x; out[1] = y; out[2] = z;
 }
 
 // Address: 0x0014CD50
 // Status: matching
-__declspec(naked) void __fastcall vInverse(D3DVECTOR * out, D3DVECTOR * v) {
-__asm {
-	push ebx
-	mov eax, dword ptr [edx]
-	mov ebx, dword ptr [edx+4]
-	mov edx, dword ptr [edx+8]
-	xor eax, 0x80000000
-	xor ebx, 0x80000000
-	xor edx, 0x80000000
-	mov dword ptr [ecx], eax
-	mov dword ptr [ecx+4], ebx
-	mov dword ptr [ecx+8], edx
-	pop ebx
-	ret
-	ALIGN 16
-}
+void __fastcall vInverse(D3DVECTOR * out, D3DVECTOR * v) {
+	DWORD * s = (DWORD *)v, * d = (DWORD *)out;
+	DWORD x = s[0] ^ 0x80000000, y = s[1] ^ 0x80000000, z = s[2] ^ 0x80000000;
+	d[0] = x; d[1] = y; d[2] = z;
 }
 
 // Address: 0x0014CD80
 // Status: matching
-__declspec(naked) float __cdecl Hypot(float x, float y) {
-__asm {
-	movss xmm0, dword ptr [esp+4]
-	movss xmm1, dword ptr [esp+8]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	addss xmm0, xmm1
-	sqrtss xmm0, xmm0
-	movss dword ptr [g_floatResults], xmm0
-	fld dword ptr [g_floatResults]
-	ret
-	ALIGN 16
-}
+float __cdecl Hypot(float x, float y) {
+	return Result(sqrtf(x * x + y * y));
 }

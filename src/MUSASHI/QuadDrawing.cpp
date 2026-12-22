@@ -15,6 +15,58 @@ tested once with `test eax, eax`.
 #include "CDrawBuffer.hpp"
 
 void CopyRows(void * dest, const void * source, UINT rows, int stride);
+#include <x86intrin.h>
+
+#define LOADL(x, p) x = _mm_loadl_pi(x, (const __m64 *)(p))
+#define LOADH(x, p) x = _mm_loadh_pi(x, (const __m64 *)(p))
+#define STOREL(p, x) _mm_storel_pi((__m64 *)(p), x)
+#define STOREH(p, x) _mm_storeh_pi((__m64 *)(p), x)
+#define STORE(p, x) _mm_storeu_ps((float *)(p), x)
+
+// (0, 0, u, v): the texture coordinates in the upper half, under the vertex's first two floats
+static inline __m128 UV(float u, float v) {
+	__m128 x = _mm_unpacklo_ps(_mm_set_ss(u), _mm_set_ss(v));
+	return _mm_shuffle_ps(x, x, 0x4e);
+}
+
+// One vertex: the first two floats of the source and (u, v) of x0, then the source's other four.
+static inline void Vertex(BYTE * d, const BYTE * s, __m128 & x0, __m128 & x1) {
+	LOADL(x0, s);
+	LOADL(x1, s + 8);
+	LOADH(x1, s + 0x10);
+	STORE(d, x0);
+	STORE(d + 0x10, x1);
+}
+
+// The four vertices of a quad given by two corners (BuildCornerQuad's shuffles; x0 keeps (u, v) above).
+static inline void CornerQuad(BYTE * d, const BYTE * s, __m128 & x0) {
+	__m128 x1 = _mm_setzero_ps(), x3 = _mm_setzero_ps();
+	LOADL(x0, s);
+	LOADL(x1, s + 8);
+	LOADH(x1, s + 0x10);
+	STORE(d, x0);
+	STORE(d + 0x10, x1);
+	__m128 x2 = x0;
+	LOADL(x2, s + 0x18);
+	LOADL(x3, s + 0x20);
+	LOADH(x3, s + 0x28);
+	STORE(d + 0x60, x2);
+	STORE(d + 0x70, x3);
+	__m128 x4 = x0, x5 = x1, x6 = x3;
+	x4 = _mm_shuffle_ps(x4, x2, 0x44);
+	x1 = _mm_shuffle_ps(x1, x3, 0xee);
+	x4 = _mm_shuffle_ps(x4, x4, 0x6c);
+	x1 = _mm_shuffle_ps(x1, x3, 0x6c);
+	STOREH(d + 0x20, x4);
+	STOREH(d + 0x28, x0);
+	STOREL(d + 0x30, x5);
+	STOREH(d + 0x38, x1);
+	STOREL(d + 0x40, x4);
+	STOREH(d + 0x48, x0);
+	STOREL(d + 0x50, x6);
+	STOREL(d + 0x58, x1);
+}
+
 static inline void * AllocateZeroed(UINT size) {
 	void * memory = VirtualAlloc(NULL, size, 0x3000, 4);
 	if (memory != NULL) {
@@ -163,37 +215,15 @@ void __stdcall CDrawFactory::Shutdown() {
 // Status: matching
 // Copies 24 triples of 16 byte vectors from `table` (16 byte aligned) to `dest` (`stride` bytes
 // apart); the vectors are picked by the byte indices (three per triple). Hand written SSE (asm).
-__declspec(naked) void __fastcall CopyGlyphColours(float * dest, const BYTE * indices, const float * table, int stride) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	mov edi, [esp + 0x10]
-	mov esi, [esp + 0x14]
-	mov ebx, 0x18
-again:
-	movzx eax, byte ptr [edx]
-	shl eax, 4
-	movaps xmm0, [eax + edi]
-	movups [ecx], xmm0
-	movzx eax, byte ptr [edx + 1]
-	shl eax, 4
-	movaps xmm0, [eax + edi]
-	movups [ecx + 0x10], xmm0
-	movzx eax, byte ptr [edx + 2]
-	shl eax, 4
-	movaps xmm0, [eax + edi]
-	movups [ecx + 0x20], xmm0
-	add edx, 3
-	add ecx, esi
-	dec ebx
-	jne again
-	pop edi
-	pop esi
-	pop ebx
-	ret 8
-	ALIGN 16
-}
+void __fastcall CopyGlyphColours(float * dest, const BYTE * indices, const float * table, int stride) {
+	BYTE * d = (BYTE *)dest;
+	for (int row = 0x18; row != 0; row--) {
+		STORE(d, _mm_loadu_ps(table + indices[0] * 4));
+		STORE(d + 0x10, _mm_loadu_ps(table + indices[1] * 4));
+		STORE(d + 0x20, _mm_loadu_ps(table + indices[2] * 4));
+		indices += 3;
+		d += stride;
+	}
 }
 
 // Address: 0x0015A1C0
@@ -265,144 +295,58 @@ void __stdcall CQuad::DrawString(int x, int y, const WORD * text) {
 // Builds `count` quads of four vertices (8 floats each) from `source` (6 floats per vertex): the
 // first two floats of a vertex, then the texture coordinates (u, v), then the other four. u advances
 // by du per quad. Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildQuads(float * dest, const float * source, float u, float v, int count, float du) {
-__asm {
-	mov eax, dword ptr [esp + 0xc]
-	movss xmm7, dword ptr [esp + 0x10]
-	shufps xmm7, xmm7, 0x45
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-L15a3c1:
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	prefetchnta byte ptr [ecx + 0x60]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movlps xmm0, qword ptr [edx + 0x18]
-	movlps xmm1, qword ptr [edx + 0x20]
-	movhps xmm1, qword ptr [edx + 0x28]
-	movaps [ecx + 0x20], xmm0
-	movaps [ecx + 0x30], xmm1
-	movlps xmm0, qword ptr [edx + 0x30]
-	movlps xmm1, qword ptr [edx + 0x38]
-	movhps xmm1, qword ptr [edx + 0x40]
-	movaps [ecx + 0x40], xmm0
-	movaps [ecx + 0x50], xmm1
-	movlps xmm0, qword ptr [edx + 0x48]
-	movlps xmm1, qword ptr [edx + 0x50]
-	movhps xmm1, qword ptr [edx + 0x58]
-	movaps [ecx + 0x60], xmm0
-	movaps [ecx + 0x70], xmm1
-	addps xmm0, xmm7
-	add edx, 0x60
-	add ecx, 0x80
-	dec eax
-	jne L15a3c1
-	ret 0x10
-}
+void __fastcall BuildQuads(float * dest, const float * source, float u, float v, int count, float du) {
+	__m128 step = _mm_setr_ps(0.0f, 0.0f, du, 0.0f);
+	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	do {
+		Vertex(d, s, x0, x1);
+		Vertex(d + 0x20, s + 0x18, x0, x1);
+		Vertex(d + 0x40, s + 0x30, x0, x1);
+		Vertex(d + 0x60, s + 0x48, x0, x1);
+		x0 = _mm_add_ps(x0, step);
+		s += 0x60;
+		d += 0x80;
+	} while (--count);
 }
 
 // Address: 0x0015A430
 // Status: matching
 // Like BuildQuads for quads given by two corners (12 floats): the other two vertices are built
 // from them. Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildCornerQuads(float * dest, const float * source, float u, float v, int count, float du) {
-__asm {
-	mov eax, dword ptr [esp + 0xc]
-	movss xmm7, dword ptr [esp + 0x10]
-	shufps xmm7, xmm7, 0x45
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-L15a451:
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movaps xmm2, xmm0
-	movlps xmm2, qword ptr [edx + 0x18]
-	movlps xmm3, qword ptr [edx + 0x20]
-	movhps xmm3, qword ptr [edx + 0x28]
-	movaps [ecx + 0x60], xmm2
-	movaps [ecx + 0x70], xmm3
-	movaps xmm4, xmm0
-	movaps xmm5, xmm1
-	movaps xmm6, xmm3
-	shufps xmm4, xmm2, 0x44
-	shufps xmm1, xmm3, 0xee
-	shufps xmm4, xmm4, 0x6c
-	shufps xmm1, xmm3, 0x6c
-	movhps qword ptr [ecx + 0x20], xmm4
-	movhps qword ptr [ecx + 0x28], xmm0
-	movlps qword ptr [ecx + 0x30], xmm5
-	movhps qword ptr [ecx + 0x38], xmm1
-	movlps qword ptr [ecx + 0x40], xmm4
-	movhps qword ptr [ecx + 0x48], xmm0
-	movlps qword ptr [ecx + 0x50], xmm6
-	movlps qword ptr [ecx + 0x58], xmm1
-	addps xmm0, xmm7
-	add edx, 0x30
-	add ecx, 0x80
-	dec eax
-	jne L15a451
-	ret 0x10
-}
+void __fastcall BuildCornerQuads(float * dest, const float * source, float u, float v, int count, float du) {
+	__m128 step = _mm_setr_ps(0.0f, 0.0f, du, 0.0f);
+	__m128 x0 = UV(u, v);
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	do {
+		CornerQuad(d, s, x0);
+		x0 = _mm_add_ps(x0, step);
+		s += 0x30;
+		d += 0x80;
+	} while (--count);
 }
 
 // Address: 0x0015A4D0
 // Status: matching
 // Like BuildQuads for triangles given by three vertices (18 floats): the fourth vertex repeats
 // the third. Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildTriangleQuads(float * dest, const float * source, float u, float v, int count, float du) {
-__asm {
-	mov eax, dword ptr [esp + 0xc]
-	movss xmm7, dword ptr [esp + 0x10]
-	shufps xmm7, xmm7, 0x45
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-L15a4f1:
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	prefetchnta byte ptr [ecx + 0x60]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movlps xmm0, qword ptr [edx + 0x18]
-	movlps xmm1, qword ptr [edx + 0x20]
-	movhps xmm1, qword ptr [edx + 0x28]
-	movaps [ecx + 0x20], xmm0
-	movaps [ecx + 0x30], xmm1
-	movlps xmm0, qword ptr [edx + 0x30]
-	movlps xmm1, qword ptr [edx + 0x38]
-	movhps xmm1, qword ptr [edx + 0x40]
-	movaps [ecx + 0x40], xmm0
-	movaps [ecx + 0x50], xmm1
-	movaps [ecx + 0x60], xmm0
-	movaps [ecx + 0x70], xmm1
-	addps xmm0, xmm7
-	add edx, 0x48
-	add ecx, 0x80
-	dec eax
-	jne L15a4f1
-	ret 0x10
-	ALIGN 16
-}
+void __fastcall BuildTriangleQuads(float * dest, const float * source, float u, float v, int count, float du) {
+	__m128 step = _mm_setr_ps(0.0f, 0.0f, du, 0.0f);
+	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	do {
+		Vertex(d, s, x0, x1);
+		Vertex(d + 0x20, s + 0x18, x0, x1);
+		Vertex(d + 0x40, s + 0x30, x0, x1);
+		STORE(d + 0x60, x0);
+		STORE(d + 0x70, x1);
+		x0 = _mm_add_ps(x0, step);
+		s += 0x48;
+		d += 0x80;
+	} while (--count);
 }
 
 // Address: 0x0015A560
@@ -455,149 +399,48 @@ void __stdcall CQuadBatch::DrawQuads(int quads) {
 // Address: 0x0015A6A0
 // Status: matching
 // One quad of BuildQuads. Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildQuad(float * dest, const float * source, float u, float v) {
-__asm {
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	prefetchnta byte ptr [ecx + 0x60]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movlps xmm0, qword ptr [edx + 0x18]
-	movlps xmm1, qword ptr [edx + 0x20]
-	movhps xmm1, qword ptr [edx + 0x28]
-	movaps [ecx + 0x20], xmm0
-	movaps [ecx + 0x30], xmm1
-	movlps xmm0, qword ptr [edx + 0x30]
-	movlps xmm1, qword ptr [edx + 0x38]
-	movhps xmm1, qword ptr [edx + 0x40]
-	movaps [ecx + 0x40], xmm0
-	movaps [ecx + 0x50], xmm1
-	movlps xmm0, qword ptr [edx + 0x48]
-	movlps xmm1, qword ptr [edx + 0x50]
-	movhps xmm1, qword ptr [edx + 0x58]
-	movaps [ecx + 0x60], xmm0
-	movaps [ecx + 0x70], xmm1
-	ret 8
-	ALIGN 16
-}
+void __fastcall BuildQuad(float * dest, const float * source, float u, float v) {
+	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	Vertex(d, s, x0, x1);
+	Vertex(d + 0x20, s + 0x18, x0, x1);
+	Vertex(d + 0x40, s + 0x30, x0, x1);
+	Vertex(d + 0x60, s + 0x48, x0, x1);
 }
 
 // Address: 0x0015A720
 // Status: matching
 // One quad of BuildCornerQuads. Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildCornerQuad(float * dest, const float * source, float u, float v) {
-__asm {
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movaps xmm2, xmm0
-	movlps xmm2, qword ptr [edx + 0x18]
-	movlps xmm3, qword ptr [edx + 0x20]
-	movhps xmm3, qword ptr [edx + 0x28]
-	movaps [ecx + 0x60], xmm2
-	movaps [ecx + 0x70], xmm3
-	movaps xmm4, xmm0
-	movaps xmm5, xmm1
-	movaps xmm6, xmm3
-	shufps xmm0, xmm2, 0x44
-	shufps xmm1, xmm3, 0xee
-	shufps xmm0, xmm0, 0x6c
-	shufps xmm1, xmm3, 0x6c
-	movhps qword ptr [ecx + 0x20], xmm0
-	movhps qword ptr [ecx + 0x28], xmm4
-	movlps qword ptr [ecx + 0x30], xmm5
-	movhps qword ptr [ecx + 0x38], xmm1
-	movlps qword ptr [ecx + 0x40], xmm0
-	movhps qword ptr [ecx + 0x48], xmm4
-	movlps qword ptr [ecx + 0x50], xmm6
-	movlps qword ptr [ecx + 0x58], xmm1
-	ret 8
-	ALIGN 16
-}
+void __fastcall BuildCornerQuad(float * dest, const float * source, float u, float v) {
+	__m128 x0 = UV(u, v);
+	CornerQuad((BYTE *)dest, (const BYTE *)source, x0);
 }
 
 // Address: 0x0015A7B0
 // Status: matching
 // The first three vertices of BuildQuads for one quad (a triangle). Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildTriangle(float * dest, const float * source, float u, float v) {
-__asm {
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movlps xmm0, qword ptr [edx + 0x18]
-	movlps xmm1, qword ptr [edx + 0x20]
-	movhps xmm1, qword ptr [edx + 0x28]
-	movaps [ecx + 0x20], xmm0
-	movaps [ecx + 0x30], xmm1
-	movlps xmm0, qword ptr [edx + 0x30]
-	movlps xmm1, qword ptr [edx + 0x38]
-	movhps xmm1, qword ptr [edx + 0x40]
-	movaps [ecx + 0x40], xmm0
-	movaps [ecx + 0x50], xmm1
-	ret 8
-	ALIGN 16
-}
+void __fastcall BuildTriangle(float * dest, const float * source, float u, float v) {
+	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	Vertex(d, s, x0, x1);
+	Vertex(d + 0x20, s + 0x18, x0, x1);
+	Vertex(d + 0x40, s + 0x30, x0, x1);
 }
 
 // Address: 0x0015A810
 // Status: matching
 // One quad of BuildTriangleQuads (the third vertex given once, stored twice). Hand written SSE (asm).
-__declspec(naked) void __fastcall BuildTriangleQuad(float * dest, const float * source, float u, float v) {
-__asm {
-	movss xmm0, dword ptr [esp + 4]
-	movss xmm1, dword ptr [esp + 8]
-	unpcklps xmm0, xmm1
-	shufps xmm0, xmm0, 0x4e
-	prefetchnta byte ptr [ecx]
-	prefetchnta byte ptr [ecx + 0x20]
-	prefetchnta byte ptr [ecx + 0x40]
-	prefetchnta byte ptr [ecx + 0x60]
-	movlps xmm0, qword ptr [edx]
-	movlps xmm1, qword ptr [edx + 8]
-	movhps xmm1, qword ptr [edx + 0x10]
-	movaps [ecx], xmm0
-	movaps [ecx + 0x10], xmm1
-	movlps xmm0, qword ptr [edx + 0x18]
-	movlps xmm1, qword ptr [edx + 0x20]
-	movhps xmm1, qword ptr [edx + 0x28]
-	movaps [ecx + 0x20], xmm0
-	movaps [ecx + 0x30], xmm1
-	movlps xmm0, qword ptr [edx + 0x30]
-	movlps xmm1, qword ptr [edx + 0x38]
-	movhps xmm1, qword ptr [edx + 0x40]
-	movaps [ecx + 0x40], xmm0
-	movaps [ecx + 0x50], xmm1
-	movaps [ecx + 0x60], xmm0
-	movaps [ecx + 0x70], xmm1
-	ret 8
-	ALIGN 16
-}
+void __fastcall BuildTriangleQuad(float * dest, const float * source, float u, float v) {
+	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	Vertex(d, s, x0, x1);
+	Vertex(d + 0x20, s + 0x18, x0, x1);
+	Vertex(d + 0x40, s + 0x30, x0, x1);
+	STORE(d + 0x60, x0);
+	STORE(d + 0x70, x1);
 }
 
 // Moves the batch on to the next quad (0x80 bytes further, the texture coordinate one step on).

@@ -7,6 +7,21 @@ has the evidence for its edges.
 #include "CDrawBuffer.hpp"
 
 void CopyRows(void * dest, const void * source, UINT rows, int stride);
+#include <x86intrin.h>
+#include "piii.h"
+
+// The two triangles that join the edge (a, b) to the same edge on the vertices behind it (index + 1), as the
+// original writes them: the words a | b << 16 and that plus one, then rotated and plus one.
+static inline WORD * WriteEdge(WORD * out, DWORD edge) {
+	DWORD * d = (DWORD *)out;
+	d[0] = edge;
+	edge++;
+	d[1] = edge;
+	edge = _rotl(edge, 16) + 1;
+	d[2] = edge;
+	return out + 6;
+}
+
 static inline void * AllocateZeroed(UINT size) {
 	void * memory = VirtualAlloc(NULL, size, 0x3000, 4);
 	if (memory != NULL) {
@@ -37,59 +52,28 @@ void __stdcall ReleaseShadowShader(CDrawFactory * self) {
 // Status: matching
 // Adds the light vector g_lightVector to `stride / 2` vectors of `source` and writes them to every
 // second vector of `dest` (starting with the second). Hand written SSE (asm).
-__declspec(naked) void __fastcall ExtrudeVertices(float * dest, const float * source, int stride) {
-__asm {
-	mov eax, g_lightVector
-	movaps xmm1, [eax]
-	mov eax, dword ptr [esp + 4]
-	add ecx, 0x10
-	sar eax, 1
-L15aad1:
-	movaps xmm0, [edx]
-	addps xmm0, xmm1
-	movaps [ecx], xmm0
-	add edx, 0x10
-	add ecx, 0x20
-	dec eax
-	jne L15aad1
-	ret 4
-	ALIGN 16
-}
+void __fastcall ExtrudeVertices(float * dest, const float * source, int stride) {
+	__m128 light = _mm_loadu_ps(g_lightVector);
+	int count = stride >> 1;
+	dest += 4;
+	do {
+		_mm_storeu_ps(dest, _mm_add_ps(_mm_loadu_ps(source), light));
+		source += 4;
+		dest += 8;
+	} while (--count);
 }
 
 // Address: 0x0015AAF0
 // Status: matching
 // Sets the facing mark of each triangle: the dot product of its normal with the light vector
 // g_lightVector is positive (0) or not (-1). Hand written SSE (asm).
-__declspec(naked) void __fastcall MarkFacingTriangles(ShadowTriangle * triangles, UINT count) {
-__asm {
-	push ebx
-	mov eax, g_lightVector
-	movss xmm4, dword ptr [eax]
-	movss xmm5, dword ptr [eax + 4]
-	movss xmm6, dword ptr [eax + 8]
-	xorps xmm7, xmm7
-	mov ebx, 0xffffffff
-L15ab0c:
-	movss xmm0, dword ptr [ecx + 0x10]
-	mulss xmm0, xmm4
-	movss xmm1, dword ptr [ecx + 0x14]
-	mulss xmm1, xmm5
-	movss xmm2, dword ptr [ecx + 0x18]
-	mulss xmm2, xmm6
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	xor eax, eax
-	comiss xmm0, xmm7
-	cmovbe eax, ebx
-	mov dword ptr [ecx + 0x1c], eax
-	add ecx, 0x20
-	dec edx
-	jne L15ab0c
-	pop ebx
-	ret
-	ALIGN 16
-}
+void __fastcall MarkFacingTriangles(ShadowTriangle * triangles, UINT count) {
+	float lx = g_lightVector[0], ly = g_lightVector[1], lz = g_lightVector[2];
+	do {
+		float dot = triangles->normal.x * lx + triangles->normal.y * ly + triangles->normal.z * lz;
+		triangles->facing = dot > 0.0f ? 0 : 0xFFFFFFFF;
+		triangles++;
+	} while (--count);
 }
 
 // Address: 0x0015AB50
@@ -100,78 +84,27 @@ L15ab0c:
 // Writes the side faces of the shadow volume: for each triangle that does not face the light
 // (facing is 0) and each of its edges whose neighbouring triangle does, two triangles that join
 // the edge to the same edge on the vertices behind it (index + 1). Returns the number of triangles.
-__declspec(naked) int __fastcall WriteSideFaces(WORD * out, const ShadowTriangle * t, UINT count) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	push ebp
-	mov esi, edx
-	mov edi, ecx
-	mov ecx, [esp + 0x14]
-	xor ebx, ebx
-next:
-	mov eax, [edx + 0x1c]
-	test eax, eax
-	jne skip
-	movzx eax, word ptr [edx + 8]
-	shl eax, 5
-	mov eax, [esi + eax + 0x1c]
-	test eax, eax
-	je edge1
-	mov eax, [edx]
-	mov [edi], eax
-	inc eax
-	mov [edi + 4], eax
-	rol eax, 0x10
-	inc eax
-	mov [edi + 8], eax
-	add edi, 0xc
-	add ebx, 2
-edge1:
-	movzx eax, word ptr [edx + 0xa]
-	shl eax, 5
-	mov eax, [esi + eax + 0x1c]
-	test eax, eax
-	je edge2
-	movzx eax, word ptr [edx + 4]
-	movzx ebp, word ptr [edx + 2]
-	shl eax, 0x10
-	or eax, ebp
-	mov [edi], eax
-	inc eax
-	mov [edi + 4], eax
-	rol eax, 0x10
-	inc eax
-	mov [edi + 8], eax
-	add edi, 0xc
-	add ebx, 2
-edge2:
-	movzx eax, word ptr [edx + 0xc]
-	shl eax, 5
-	mov eax, [esi + eax + 0x1c]
-	test eax, eax
-	je skip
-	mov eax, [edx + 4]
-	mov [edi], eax
-	inc eax
-	mov [edi + 4], eax
-	rol eax, 0x10
-	inc eax
-	mov [edi + 8], eax
-	add edi, 0xc
-	add ebx, 2
-skip:
-	add edx, 0x20
-	dec ecx
-	jne next
-	mov eax, ebx
-	pop ebp
-	pop edi
-	pop esi
-	pop ebx
-	ret 4
-}
+int __fastcall WriteSideFaces(WORD * out, const ShadowTriangle * t, UINT count) {
+	const ShadowTriangle * all = t;
+	int written = 0;
+	do {
+		if (t->facing == 0) {
+			if (all[t->neighbour[0]].facing != 0) {
+				out = WriteEdge(out, *(const DWORD *)&t->index[0]);
+				written += 2;
+			}
+			if (all[t->neighbour[1]].facing != 0) {
+				out = WriteEdge(out, t->index[1] | (DWORD)t->index[2] << 16);
+				written += 2;
+			}
+			if (all[t->neighbour[2]].facing != 0) {
+				out = WriteEdge(out, *(const DWORD *)&t->index[2]);
+				written += 2;
+			}
+		}
+		t++;
+	} while (--count);
+	return written;
 }
 
 // Address: 0x0015ABF0
@@ -181,101 +114,40 @@ skip:
 // Writes the triangles that close one end of the volume: starting from the edge (a, b) at the
 // start of `edges` (records of six words from WriteSideFaces) it follows the edges that continue
 // from b to their end and emits the triangle (a, c, b) for each. Returns the number of triangles.
-__declspec(naked) int __fastcall WriteCap(WORD * out, const WORD * edges) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	push ebp
-	mov edi, ecx
-	mov ebx, [edx]
-	mov ecx, ebx
-	and ebx, 0xffff
-	shr ecx, 0x10
-	xor eax, eax
-	lea ebp, [edx + 0xc]
-again:
-	mov esi, ebp
-search:
-	mov edx, [esi]
-	cmp dx, cx
-	je found
-	add esi, 0xc
-	jmp search
-found:
-	shr edx, 0x10
-	cmp dx, bx
-	je done
-	mov [edi], bx
-	mov [edi + 2], dx
-	mov [edi + 4], cx
-	mov ecx, edx
-	inc eax
-	add edi, 6
-	jmp again
-done:
-	pop ebp
-	pop edi
-	pop esi
-	pop ebx
-	ret
-	ALIGN 16
-}
+int __fastcall WriteCap(WORD * out, const WORD * edges) {
+	WORD a = edges[0];
+	WORD b = edges[1];
+	int written = 0;
+	for (;;) {
+		const WORD * e = edges + 6;
+		while (e[0] != b) {
+			e += 6;
+		}
+		WORD c = e[1];
+		if (c == a) {
+			return written;
+		}
+		out[0] = a;
+		out[1] = c;
+		out[2] = b;
+		out += 3;
+		b = c;
+		written++;
+	}
 }
 
 // Address: 0x0015AC40
 // Status: matching
 // Transforms `vector` by the 3x3 of `matrix`, scales the result to `length` (reciprocal estimate
 // of its squared norm) and stores it in the light vector g_lightVector. Hand written SSE (asm).
-__declspec(naked) void __fastcall SetLightVector(const float * vector, const float * matrix, float length) {
-__asm {
-	mov eax, g_lightVector
-	movss xmm5, dword ptr [ecx]
-	movss xmm6, dword ptr [ecx + 4]
-	movss xmm7, dword ptr [ecx + 8]
-	movss xmm0, dword ptr [edx]
-	mulss xmm0, xmm5
-	movss xmm1, dword ptr [edx + 4]
-	mulss xmm1, xmm6
-	movss xmm2, dword ptr [edx + 8]
-	mulss xmm2, xmm7
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	movss xmm1, dword ptr [edx + 0x10]
-	mulss xmm1, xmm5
-	movss xmm2, dword ptr [edx + 0x14]
-	mulss xmm2, xmm6
-	movss xmm3, dword ptr [edx + 0x18]
-	mulss xmm3, xmm7
-	addss xmm1, xmm2
-	addss xmm1, xmm3
-	movss xmm2, dword ptr [edx + 0x20]
-	mulss xmm2, xmm5
-	movss xmm3, dword ptr [edx + 0x24]
-	mulss xmm3, xmm6
-	movss xmm4, dword ptr [edx + 0x28]
-	mulss xmm4, xmm7
-	addss xmm2, xmm3
-	addss xmm2, xmm4
-	movss xmm4, xmm0
-	movss xmm5, xmm1
-	movss xmm6, xmm2
-	mulss xmm4, xmm4
-	mulss xmm5, xmm5
-	mulss xmm6, xmm6
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	rcpss xmm4, xmm4
-	mulss xmm4, dword ptr [esp + 4]
-	mulss xmm0, xmm4
-	mulss xmm1, xmm4
-	mulss xmm2, xmm4
-	movss dword ptr [eax], xmm0
-	movss dword ptr [eax + 4], xmm1
-	movss dword ptr [eax + 8], xmm2
-	ret 4
-	ALIGN 16
-}
+void __fastcall SetLightVector(const float * vector, const float * matrix, float length) {
+	float x = matrix[0] * vector[0] + matrix[1] * vector[1] + matrix[2] * vector[2];
+	float y = matrix[4] * vector[0] + matrix[5] * vector[1] + matrix[6] * vector[2];
+	float z = matrix[8] * vector[0] + matrix[9] * vector[1] + matrix[10] * vector[2];
+	float s = Reciprocal(x * x + y * y + z * z) * length;
+	g_lightVector[0] = x * s;
+	g_lightVector[1] = y * s;
+	g_lightVector[2] = z * s;
 }
 
 // Address: 0x0015AD10

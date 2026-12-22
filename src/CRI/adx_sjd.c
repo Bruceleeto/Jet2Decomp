@@ -76,8 +76,9 @@ void ADXSJD_Finish(void)
 
 // Address: 0x0013B540
 // Status: matching
-void ADXSJD_Destroy(ADX_SJD *sjd)
+void ADXSJD_Destroy(ADXSJD obj)
 {
+	ADX_SJD *sjd = (ADX_SJD *)obj;
 	if (sjd == 0)
 		return;
 	if (sjd->adxb != 0)

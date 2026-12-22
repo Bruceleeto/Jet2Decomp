@@ -43,6 +43,62 @@ ends at 0x001E1797 where that vtable begins.
 #include "fold_MeshLists.h"
 #include "CDrawBuffer.hpp"
 
+#include <stdint.h>
+#include <string.h>
+#include <xmmintrin.h>
+#include "piii.h"
+#include "MMatrix.hpp"  // SMMatrixExport and MGLSINCOS: the types of the matrix library's slot and sine table
+
+// The matrix library's slot of the current matrix, as it declares it
+typedef __typeof__(((SMMatrixExport *)0)->m_lplpCurrentMatrix) MeshMatrixSlot;
+
+// The 16 bytes at p as four floats, aligned as the original's movaps needed
+static inline __m128 MeshLoad(const void * p) { return _mm_loadu_ps((const float *)p); }
+
+// The x of a vector in all four lanes
+static inline __m128 MeshSplat(const float * p) { return _mm_set1_ps(*p); }
+
+// The first three lanes of v to three floats at p (the fourth float of the vertex is not ours to write)
+static inline void MeshStore3(void * p, __m128 v) {
+	float * f = (float *)p;
+	_mm_store_ss(f, v);
+	_mm_store_ss(f + 1, _mm_shuffle_ps(v, v, 1));
+	_mm_store_ss(f + 2, _mm_shuffle_ps(v, v, 2));
+}
+
+// The point v (x, y, z) moved by the 4x4 matrix m of four rows of 16 bytes: (x * row0 + row3) + (y * row1 + z * row2)
+static inline __m128 MeshPoint(const float * v, const BYTE * m) {
+	__m128 x = _mm_mul_ps(MeshSplat(v), MeshLoad(m));
+	__m128 y = _mm_mul_ps(MeshSplat(v + 1), MeshLoad(m + 0x10));
+	__m128 z = _mm_mul_ps(MeshSplat(v + 2), MeshLoad(m + 0x20));
+	x = _mm_add_ps(x, MeshLoad(m + 0x30));
+	y = _mm_add_ps(y, z);
+	return _mm_add_ps(x, y);
+}
+
+// The direction v turned by the matrix m, without its translation: (x * row0 + y * row1) + z * row2
+static inline __m128 MeshDirection(const float * v, const BYTE * m) {
+	__m128 x = _mm_mul_ps(MeshSplat(v), MeshLoad(m));
+	__m128 y = _mm_mul_ps(MeshSplat(v + 1), MeshLoad(m + 0x10));
+	__m128 z = _mm_mul_ps(MeshSplat(v + 2), MeshLoad(m + 0x20));
+	return _mm_add_ps(_mm_add_ps(x, y), z);
+}
+
+// The 0x30 bytes of one outline segment: the corner `c` - h and c + h, with the vector m between them
+static inline void MeshSegment(BYTE * d, __m128 c, __m128 h, __m128 m) {
+	__m128 low = _mm_sub_ps(c, h), high = _mm_add_ps(c, h);
+	_mm_storel_pi((__m64 *)d, low);
+	_mm_storeh_pi((__m64 *)(d + 8), low);
+	_mm_storel_pi((__m64 *)(d + 0x10), m);
+	_mm_storel_pi((__m64 *)(d + 0x18), high);
+	_mm_storeh_pi((__m64 *)(d + 0x20), high);
+	_mm_storeh_pi((__m64 *)(d + 0x28), m);
+}
+
+// The half width of a segment: scale * 0.5 in the first lane; swapped, in the second
+static inline __m128 MeshHalf(float scale) { return _mm_mul_ss(_mm_set_ss(scale), _mm_set_ss(0.5f)); }
+static inline __m128 MeshHalfSwapped(float scale) { __m128 h = MeshHalf(scale); return _mm_shuffle_ps(h, h, 0xE1); }
+
 static inline void * AllocateZeroed(UINT size) {
 	void * memory = VirtualAlloc(NULL, size, 0x3000, 4);
 	if (memory != NULL) {
@@ -305,32 +361,23 @@ void __stdcall CDrawBuffer::Destroy() {
 // Copies `rows` rows of 16 bytes from `source` (`stride` bytes apart) to `dest`, two at a time
 // (an odd count starts with one): this file's copy of the helper of CDrawBuffer, into which the
 // linker folds it (0x00158DF0).
-static __declspec(naked) void CopyRows(void * dest, const void * source, UINT rows, int stride) {
-__asm {
-	push ebx
-	mov eax, [esp + 8]
-	mov ebx, [esp + 0xC]
-	mov ecx, [esp + 0x10]
-	mov edx, [esp + 0x14]
-	test ecx, 1
-	je pairs
-	movaps xmm0, [ebx]
-	movaps [eax], xmm0
-	add ebx, edx
-	add eax, 0x10
-	dec ecx
-pairs:
-	movaps xmm0, [ebx]
-	movaps xmm1, [ebx + edx]
-	movaps [eax], xmm0
-	movaps [eax + 0x10], xmm1
-	lea ebx, [ebx + edx*2]
-	add eax, 0x20
-	sub ecx, 2
-	jne pairs
-	pop ebx
-	ret
-}
+static void __cdecl CopyRows(void *dest, const void *source, UINT rows, int stride) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	if (rows & 1) {
+		_mm_storeu_ps((float *)d, MeshLoad(s));
+		s += stride;
+		d += 0x10;
+		rows--;
+	}
+	for (; rows != 0; rows -= 2) {
+		__m128 a = MeshLoad(s);
+		__m128 b = MeshLoad(s + stride);
+		_mm_storeu_ps((float *)d, a);
+		_mm_storeu_ps((float *)(d + 0x10), b);
+		s += (ptrdiff_t)stride * 2;
+		d += 0x20;
+	}
 }
 
 // Address: 0x0015B400
@@ -458,116 +505,34 @@ void __stdcall COutlineDrawBuffer::DrawList(UINT vertexCount) {
 // Status: matching
 // Hand written SSE (asm, cdecl): writes the six corner pairs of one outline segment (centre
 // `source` -+ `scale` * 0.5, the vector table[selector & 1] in the middle).
-__declspec(naked) void WriteOutlineSegment(float * dest, const float * source, UINT selector, const float * table, float scale) {
-__asm {
-	mov ecx, dword ptr [esp + 0xc]
-	mov eax, dword ptr [esp + 0x10]
-	and ecx, 1
-	shl ecx, 4
-	movaps xmm5, xmmword ptr [eax + ecx]
-	mov edx, dword ptr [esp + 4]
-	mov ecx, dword ptr [esp + 8]
-	movss xmm7, dword ptr [esp + 0x14]
-	mulss xmm7, g_halfWriteOutlineSegment
-	movaps xmm0, xmmword ptr [ecx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edx], xmm0
-	movhps qword ptr [edx + 8], xmm0
-	movlps qword ptr [edx + 0x10], xmm5
-	movlps qword ptr [edx + 0x18], xmm1
-	movhps qword ptr [edx + 0x20], xmm1
-	movhps qword ptr [edx + 0x28], xmm5
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegment(float *dest, const float *source, UINT selector, const float *table, float scale) {
+	__m128 m = MeshLoad((const BYTE *)table + ((selector & 1) << 4));
+	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalf(scale), m);
 }
 
 // Address: 0x0015B7C0
 // Status: matching
-__declspec(naked) void WriteOutlineSegmentSwapped(float * dest, const float * source, UINT selector, const float * table, float scale) {
-__asm {
-	mov ecx, dword ptr [esp + 0xc]
-	mov eax, dword ptr [esp + 0x10]
-	and ecx, 1
-	shl ecx, 4
-	movaps xmm5, xmmword ptr [eax + ecx]
-	mov edx, dword ptr [esp + 4]
-	mov ecx, dword ptr [esp + 8]
-	movss xmm7, dword ptr [esp + 0x14]
-	mulss xmm7, g_halfWriteOutlineSegmentSwapped
-	shufps xmm7, xmm7, 0xe1
-	movaps xmm0, xmmword ptr [ecx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edx], xmm0
-	movhps qword ptr [edx + 8], xmm0
-	movlps qword ptr [edx + 0x10], xmm5
-	movlps qword ptr [edx + 0x18], xmm1
-	movhps qword ptr [edx + 0x20], xmm1
-	movhps qword ptr [edx + 0x28], xmm5
-	ret
-}
+void __cdecl WriteOutlineSegmentSwapped(float *dest, const float *source, UINT selector, const float *table, float scale) {
+	__m128 m = MeshLoad((const BYTE *)table + ((selector & 1) << 4));
+	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalfSwapped(scale), m);
 }
 
 // Address: 0x0015B810
 // Status: matching
 // Like WriteOutlineSegment with table[0], which it then advances by table[1] (xmm6 is not set by
 // the original: the add into it is dead).
-__declspec(naked) void WriteOutlineSegmentAdvance(float * dest, const float * source, UINT selector, const float * table, float scale) {
-__asm {
-	mov eax, dword ptr [esp + 0x10]
-	mov edx, dword ptr [esp + 4]
-	mov ecx, dword ptr [esp + 8]
-	movaps xmm5, xmmword ptr [eax]
-	movss xmm7, dword ptr [esp + 0x14]
-	mulss xmm7, g_halfWriteOutlineSegmentAdvance
-	movaps xmm0, xmmword ptr [ecx]
-	addps xmm6, xmm5
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edx], xmm0
-	movhps qword ptr [edx + 8], xmm0
-	movlps qword ptr [edx + 0x10], xmm5
-	movlps qword ptr [edx + 0x18], xmm1
-	movhps qword ptr [edx + 0x20], xmm1
-	movhps qword ptr [edx + 0x28], xmm5
-	addps xmm5, xmmword ptr [eax + 0x10]
-	movaps xmmword ptr [eax], xmm5
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegmentAdvance(float *dest, const float *source, UINT selector, const float *table, float scale) {
+	__m128 m = MeshLoad(table);
+	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalf(scale), m);
+	_mm_storeu_ps((float *)table, _mm_add_ps(m, MeshLoad((const BYTE *)table + 0x10)));
 }
 
 // Address: 0x0015B860
 // Status: matching
-__declspec(naked) void WriteOutlineSegmentAdvanceSwapped(float * dest, const float * source, UINT selector, const float * table, float scale) {
-__asm {
-	mov eax, dword ptr [esp + 0x10]
-	mov edx, dword ptr [esp + 4]
-	mov ecx, dword ptr [esp + 8]
-	movaps xmm5, xmmword ptr [eax]
-	movss xmm7, dword ptr [esp + 0x14]
-	mulss xmm7, g_halfWriteOutlineSegmentAdvanceSwapped
-	shufps xmm7, xmm7, 0xe1
-	movaps xmm0, xmmword ptr [ecx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edx], xmm0
-	movhps qword ptr [edx + 8], xmm0
-	movlps qword ptr [edx + 0x10], xmm5
-	movlps qword ptr [edx + 0x18], xmm1
-	movhps qword ptr [edx + 0x20], xmm1
-	movhps qword ptr [edx + 0x28], xmm5
-	addps xmm5, xmmword ptr [eax + 0x10]
-	movaps xmmword ptr [eax], xmm5
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegmentAdvanceSwapped(float *dest, const float *source, UINT selector, const float *table, float scale) {
+	__m128 m = MeshLoad(table);
+	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalfSwapped(scale), m);
+	_mm_storeu_ps((float *)table, _mm_add_ps(m, MeshLoad((const BYTE *)table + 0x10)));
 }
 
 // Address: 0x0015B8B0
@@ -606,216 +571,62 @@ HRESULT __stdcall COutlineDrawBuffer::QueryInterface(const IID * riid, void * * 
 
 // Address: 0x0015B9E0
 // Status: matching
-__declspec(naked) void WriteOutlineSegments(float * dest, const float * source, UINT count, int stride, const float * table, float scale) {
-__asm {
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov esi, dword ptr [esp + 0x10]
-	mov ecx, dword ptr [esp + 0x14]
-	mov edx, dword ptr [esp + 0x18]
-	mov eax, dword ptr [esp + 0x1c]
-	movss xmm7, dword ptr [esp + 0x20]
-	mulss xmm7, g_halfWriteOutlineSegments
-	movaps xmm5, xmmword ptr [eax]
-	movaps xmm6, xmmword ptr [eax + 0x10]
-L15BA0B:
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm5
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm5
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	je L15BA61
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm6
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm6
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	jne L15BA0B
-L15BA61:
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegments(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	__m128 h = MeshHalf(scale);
+	__m128 m[2] = { MeshLoad(table), MeshLoad((const BYTE *)table + 0x10) };
+	for (UINT i = 0; i < count; i++) {
+		MeshSegment(d, MeshLoad(s), h, m[i & 1]);
+		s += stride;
+		d += 0x30;
+	}
 }
 
 // Address: 0x0015BA70
 // Status: matching
-__declspec(naked) void WriteOutlineSegmentsSwapped(float * dest, const float * source, UINT count, int stride, const float * table, float scale) {
-__asm {
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov esi, dword ptr [esp + 0x10]
-	mov ecx, dword ptr [esp + 0x14]
-	mov edx, dword ptr [esp + 0x18]
-	mov eax, dword ptr [esp + 0x1c]
-	movss xmm7, dword ptr [esp + 0x20]
-	mulss xmm7, g_halfWriteOutlineSegmentsSwapped
-	shufps xmm7, xmm7, 0xe1
-	movaps xmm5, xmmword ptr [eax]
-	movaps xmm6, xmmword ptr [eax + 0x10]
-L15BA9F:
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm5
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm5
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	je L15BAF5
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm6
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm6
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	jne L15BA9F
-L15BAF5:
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegmentsSwapped(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	__m128 h = MeshHalfSwapped(scale);
+	__m128 m[2] = { MeshLoad(table), MeshLoad((const BYTE *)table + 0x10) };
+	for (UINT i = 0; i < count; i++) {
+		MeshSegment(d, MeshLoad(s), h, m[i & 1]);
+		s += stride;
+		d += 0x30;
+	}
 }
 
 // Address: 0x0015BB00
 // Status: matching
-__declspec(naked) void WriteOutlineSegmentsAdvance(float * dest, const float * source, UINT count, int stride, const float * table, float scale) {
-__asm {
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov esi, dword ptr [esp + 0x10]
-	mov ecx, dword ptr [esp + 0x14]
-	mov edx, dword ptr [esp + 0x18]
-	mov eax, dword ptr [esp + 0x1c]
-	movss xmm7, dword ptr [esp + 0x20]
-	mulss xmm7, g_halfWriteOutlineSegmentsAdvance
-	movaps xmm5, xmmword ptr [eax]
-	movaps xmm6, xmmword ptr [eax + 0x10]
-L15BB2B:
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm5
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm5
-	addps xmm5, xmm6
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	je L15BB87
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm5
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm5
-	addps xmm5, xmm6
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	jne L15BB2B
-L15BB87:
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegmentsAdvance(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	__m128 h = MeshHalf(scale);
+	__m128 m = MeshLoad(table);
+	__m128 step = MeshLoad((const BYTE *)table + 0x10);
+	for (UINT i = 0; i < count; i++) {
+		MeshSegment(d, MeshLoad(s), h, m);
+		m = _mm_add_ps(m, step);
+		s += stride;
+		d += 0x30;
+	}
 }
 
 // Address: 0x0015BB90
 // Status: matching
-__declspec(naked) void WriteOutlineSegmentsAdvanceSwapped(float * dest, const float * source, UINT count, int stride, const float * table, float scale) {
-__asm {
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov esi, dword ptr [esp + 0x10]
-	mov ecx, dword ptr [esp + 0x14]
-	mov edx, dword ptr [esp + 0x18]
-	mov eax, dword ptr [esp + 0x1c]
-	movss xmm7, dword ptr [esp + 0x20]
-	mulss xmm7, g_halfWriteOutlineSegmentsAdvanceSwapped
-	shufps xmm7, xmm7, 0xe1
-	movaps xmm5, xmmword ptr [eax]
-	movaps xmm6, xmmword ptr [eax + 0x10]
-L15BBBF:
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm5
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm5
-	addps xmm5, xmm6
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	je L15BC1B
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm5
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm5
-	addps xmm5, xmm6
-	add esi, edx
-	add edi, 0x30
-	dec ecx
-	jne L15BBBF
-L15BC1B:
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineSegmentsAdvanceSwapped(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	__m128 h = MeshHalfSwapped(scale);
+	__m128 m = MeshLoad(table);
+	__m128 step = MeshLoad((const BYTE *)table + 0x10);
+	for (UINT i = 0; i < count; i++) {
+		MeshSegment(d, MeshLoad(s), h, m);
+		m = _mm_add_ps(m, step);
+		s += stride;
+		d += 0x30;
+	}
 }
 
 // Address: 0x0015BC20
@@ -888,170 +699,40 @@ HRESULT __stdcall CQuadDrawBuffer::QueryInterface(const IID * riid, void * * ppv
 
 // Address: 0x0015BE30
 // Status: matching
-__declspec(naked) void WriteOutlineEdges(float * dest, const float * source, UINT count, int stride, const float * table, float scale) {
-__asm {
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov esi, dword ptr [esp + 0x10]
-	mov ecx, dword ptr [esp + 0x14]
-	mov edx, dword ptr [esp + 0x18]
-	mov eax, dword ptr [esp + 0x1c]
-	dec ecx
-	movss xmm7, dword ptr [esp + 0x20]
-	mulss xmm7, g_halfWriteOutlineEdges
-	movaps xmm6, xmm7
-	shufps xmm6, xmm6, 0xe1
-	movaps xmm4, xmmword ptr [eax]
-	movaps xmm5, xmmword ptr [eax + 0x10]
-	movss xmm3, g_absMaskWriteOutlineEdges
-L15BE6B:
-	movss xmm0, dword ptr [esi + edx]
-	movss xmm1, dword ptr [esi + edx + 4]
-	subss xmm0, dword ptr [esi]
-	subss xmm1, dword ptr [esi + 4]
-	andps xmm0, xmm3
-	andps xmm1, xmm3
-	comiss xmm0, xmm1
-	ja L15BED4
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm4
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm4
-	movaps xmm0, xmmword ptr [esi + edx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi + 0x30], xmm0
-	movhps qword ptr [edi + 0x38], xmm0
-	movlps qword ptr [edi + 0x40], xmm5
-	movlps qword ptr [edi + 0x48], xmm1
-	movhps qword ptr [edi + 0x50], xmm1
-	movhps qword ptr [edi + 0x58], xmm5
-	jmp L15BF1C
-L15BED4:
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm6
-	addps xmm1, xmm6
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm4
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm4
-	movaps xmm0, xmmword ptr [esi + edx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm6
-	addps xmm1, xmm6
-	movlps qword ptr [edi + 0x30], xmm0
-	movhps qword ptr [edi + 0x38], xmm0
-	movlps qword ptr [edi + 0x40], xmm5
-	movlps qword ptr [edi + 0x48], xmm1
-	movhps qword ptr [edi + 0x50], xmm1
-	movhps qword ptr [edi + 0x58], xmm5
-L15BF1C:
-	add esi, edx
-	add edi, 0x60
-	dec ecx
-	jne L15BE6B
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineEdges(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	__m128 along = MeshHalf(scale), across = MeshHalfSwapped(scale);
+	__m128 m0 = MeshLoad(table), m1 = MeshLoad((const BYTE *)table + 0x10);
+	for (UINT i = 1; i < count; i++) {
+		const float * p = (const float *)s;
+		const float * q = (const float *)(s + stride);
+		__m128 h = fabsf(q[0] - p[0]) > fabsf(q[1] - p[1]) ? across : along;
+		MeshSegment(d, MeshLoad(p), h, m0);
+		MeshSegment(d + 0x30, MeshLoad(q), h, m1);
+		s += stride;
+		d += 0x60;
+	}
 }
 
 // Address: 0x0015BF30
 // Status: matching
-__declspec(naked) void WriteOutlineEdgesAdvance(float * dest, const float * source, UINT count, int stride, const float * table, float scale) {
-__asm {
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov esi, dword ptr [esp + 0x10]
-	mov ecx, dword ptr [esp + 0x14]
-	mov edx, dword ptr [esp + 0x18]
-	mov eax, dword ptr [esp + 0x1c]
-	dec ecx
-	movss xmm7, dword ptr [esp + 0x20]
-	mulss xmm7, g_halfWriteOutlineEdgesAdvance
-	movaps xmm6, xmm7
-	shufps xmm6, xmm6, 0xe1
-	movaps xmm4, xmmword ptr [eax]
-	movaps xmm5, xmmword ptr [eax + 0x10]
-	movss xmm3, g_absMaskWriteOutlineEdgesAdvance
-L15BF6B:
-	movss xmm0, dword ptr [esi + edx]
-	movss xmm1, dword ptr [esi + edx + 4]
-	subss xmm0, dword ptr [esi]
-	subss xmm1, dword ptr [esi + 4]
-	andps xmm0, xmm3
-	andps xmm1, xmm3
-	comiss xmm0, xmm1
-	ja L15BFDA
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm4
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm4
-	addps xmm4, xmm5
-	movaps xmm0, xmmword ptr [esi + edx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm7
-	addps xmm1, xmm7
-	movlps qword ptr [edi + 0x30], xmm0
-	movhps qword ptr [edi + 0x38], xmm0
-	movlps qword ptr [edi + 0x40], xmm4
-	movlps qword ptr [edi + 0x48], xmm1
-	movhps qword ptr [edi + 0x50], xmm1
-	movhps qword ptr [edi + 0x58], xmm4
-	addps xmm4, xmm5
-	jmp L15C028
-L15BFDA:
-	movaps xmm0, xmmword ptr [esi]
-	movaps xmm1, xmm0
-	subps xmm0, xmm6
-	addps xmm1, xmm6
-	movlps qword ptr [edi], xmm0
-	movhps qword ptr [edi + 8], xmm0
-	movlps qword ptr [edi + 0x10], xmm4
-	movlps qword ptr [edi + 0x18], xmm1
-	movhps qword ptr [edi + 0x20], xmm1
-	movhps qword ptr [edi + 0x28], xmm4
-	addps xmm4, xmm5
-	movaps xmm0, xmmword ptr [esi + edx]
-	movaps xmm1, xmm0
-	subps xmm0, xmm6
-	addps xmm1, xmm6
-	movlps qword ptr [edi + 0x30], xmm0
-	movhps qword ptr [edi + 0x38], xmm0
-	movlps qword ptr [edi + 0x40], xmm4
-	movlps qword ptr [edi + 0x48], xmm1
-	movhps qword ptr [edi + 0x50], xmm1
-	movhps qword ptr [edi + 0x58], xmm4
-	addps xmm4, xmm5
-L15C028:
-	add esi, edx
-	add edi, 0x60
-	dec ecx
-	jne L15BF6B
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl WriteOutlineEdgesAdvance(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	__m128 along = MeshHalf(scale), across = MeshHalfSwapped(scale);
+	__m128 m = MeshLoad(table), step = MeshLoad((const BYTE *)table + 0x10);
+	for (UINT i = 1; i < count; i++) {
+		const float * p = (const float *)s;
+		const float * q = (const float *)(s + stride);
+		__m128 h = fabsf(q[0] - p[0]) > fabsf(q[1] - p[1]) ? across : along;
+		MeshSegment(d, MeshLoad(p), h, m);
+		m = _mm_add_ps(m, step);
+		MeshSegment(d + 0x30, MeshLoad(q), h, m);
+		m = _mm_add_ps(m, step);
+		s += stride;
+		d += 0x60;
+	}
 }
 
 // Address: 0x0015C040
@@ -1162,235 +843,41 @@ HRESULT __stdcall CPointSpriteVectorBuffer::QueryInterface(const IID * riid, voi
 // to; the colour is desc->color and the two words at +0x0C and +0x10 of each block vertex are
 // copied. Hand written SSE (asm, unrolled), with registers ecx (dest), edx (desc) and one stack
 // word (memory).
-__declspec(naked) void __fastcall BuildQuadVertices(DWORD * dest, const QuadDesc * desc, const BYTE * memory) {
-__asm {
-	mov eax, g_currentMatrixSlot
-	mov eax, dword ptr [eax]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx + 4]
-	movss xmm2, dword ptr [edx + 8]
-	shufps xmm0, xmm0, 0
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	mulps xmm0, xmmword ptr [eax]
-	mulps xmm1, xmmword ptr [eax + 0x10]
-	mulps xmm2, xmmword ptr [eax + 0x20]
-	addps xmm0, xmmword ptr [eax + 0x30]
-	addps xmm2, xmm1
-	addps xmm2, xmm0
-	movss xmm0, xmm2
-	shufps xmm2, xmm2, 0xf9
-	movaps xmm1, xmm2
-	shufps xmm2, xmm2, 0xf9
-	push ebx
-	push esi
-	push edi
-	push ebp
-	mov eax, dword ptr [edx + 0x14]
-	mov ebx, 0x18
-	mov esi, dword ptr [esp + 0x14]
-	imul eax, ebx
-	lea esi, [esi + eax*4]
-	mov edi, dword ptr [edx + 0xc]
-	test edi, edi
-	jne L15C410
-	mov ebp, dword ptr [edx + 0x10]
-	movss xmm3, dword ptr [edx + 0x18]
-	movss xmm4, dword ptr [edx + 0x1c]
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, xmm3
-	mulss xmm6, xmm4
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, xmm3
-	mulss xmm6, xmm4
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, xmm3
-	mulss xmm6, xmm4
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, xmm3
-	mulss xmm6, xmm4
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	pop ebp
-	pop edi
-	pop esi
-	pop ebx
-	ret 4
-	mov edi, edi
-L15C410:
-	sar edi, 1
-	and edi, 0x7ff8
-	add edi, g_sinCosTable
-	mov ebp, dword ptr [edx + 0x10]
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, dword ptr [edx + 0x18]
-	mulss xmm6, dword ptr [edx + 0x1c]
-	movss xmm3, xmm5
-	movss xmm4, xmm6
-	mulss xmm5, dword ptr [edi + 4]
-	mulss xmm6, dword ptr [edi + 4]
-	mulss xmm4, dword ptr [edi]
-	mulss xmm3, dword ptr [edi]
-	subss xmm5, xmm4
-	addss xmm6, xmm3
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, dword ptr [edx + 0x18]
-	mulss xmm6, dword ptr [edx + 0x1c]
-	movss xmm3, xmm5
-	movss xmm4, xmm6
-	mulss xmm5, dword ptr [edi + 4]
-	mulss xmm6, dword ptr [edi + 4]
-	mulss xmm4, dword ptr [edi]
-	mulss xmm3, dword ptr [edi]
-	subss xmm5, xmm4
-	addss xmm6, xmm3
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, dword ptr [edx + 0x18]
-	mulss xmm6, dword ptr [edx + 0x1c]
-	movss xmm3, xmm5
-	movss xmm4, xmm6
-	mulss xmm5, dword ptr [edi + 4]
-	mulss xmm6, dword ptr [edi + 4]
-	mulss xmm4, dword ptr [edi]
-	mulss xmm3, dword ptr [edi]
-	subss xmm5, xmm4
-	addss xmm6, xmm3
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	movss xmm5, dword ptr [esi]
-	movss xmm6, dword ptr [esi + 4]
-	movss xmm7, dword ptr [esi + 8]
-	mulss xmm5, dword ptr [edx + 0x18]
-	mulss xmm6, dword ptr [edx + 0x1c]
-	movss xmm3, xmm5
-	movss xmm4, xmm6
-	mulss xmm5, dword ptr [edi + 4]
-	mulss xmm6, dword ptr [edi + 4]
-	mulss xmm4, dword ptr [edi]
-	mulss xmm3, dword ptr [edi]
-	subss xmm5, xmm4
-	addss xmm6, xmm3
-	addss xmm5, xmm0
-	addss xmm6, xmm1
-	addss xmm7, xmm2
-	movss dword ptr [ecx], xmm5
-	movss dword ptr [ecx + 4], xmm6
-	movss dword ptr [ecx + 8], xmm7
-	mov dword ptr [ecx + 0xc], ebp
-	mov eax, dword ptr [esi + 0xc]
-	mov ebx, dword ptr [esi + 0x10]
-	mov dword ptr [ecx + 0x10], eax
-	mov dword ptr [ecx + 0x14], ebx
-	add esi, 0x18
-	add ecx, 0x18
-	pop ebp
-	pop edi
-	pop esi
-	pop ebx
-	ret 4
-	ALIGN 16
-}
+void __fastcall BuildQuadVertices(DWORD *dest, const QuadDesc *desc, const BYTE *memory) {
+	// the current matrix, through the type the matrix library declares for its slot
+	MeshMatrixSlot slot = (MeshMatrixSlot)g_currentMatrixSlot;
+	const BYTE * matrix = (const BYTE *)*slot;
+	__m128 moved = MeshPoint(&desc->x, matrix);
+	float tx = _mm_cvtss_f32(moved);
+	float ty = _mm_cvtss_f32(_mm_shuffle_ps(moved, moved, 1));
+	float tz = _mm_cvtss_f32(_mm_shuffle_ps(moved, moved, 2));
+	const BYTE * block = memory + (size_t)desc->block * 0x60;
+	const float scaleX = desc->scaleX, scaleY = desc->scaleY;
+	BYTE * out = (BYTE *)dest;
+	if (desc->angle == 0) {
+		for (int i = 0; i < 4; i++, block += 0x18, out += 0x18) {
+			const float * v = (const float *)block;
+			((float *)out)[0] = v[0] * scaleX + tx;
+			((float *)out)[1] = v[1] * scaleY + ty;
+			((float *)out)[2] = v[2] + tz;
+			((DWORD *)out)[3] = desc->color;
+			((DWORD *)out)[4] = ((const DWORD *)block)[3];
+			((DWORD *)out)[5] = ((const DWORD *)block)[4];
+		}
+	} else {
+		const MGLSINCOS * angle = (const MGLSINCOS *)((const BYTE *)g_sinCosTable + ((((int)desc->angle >> 1)) & 0x7ff8));
+		const float sine = angle->sin, cosine = angle->cos;
+		for (int i = 0; i < 4; i++, block += 0x18, out += 0x18) {
+			const float * v = (const float *)block;
+			float px = v[0] * scaleX, py = v[1] * scaleY;
+			((float *)out)[0] = (px * cosine - py * sine) + tx;
+			((float *)out)[1] = (py * cosine + px * sine) + ty;
+			((float *)out)[2] = v[2] + tz;
+			((DWORD *)out)[3] = desc->color;
+			((DWORD *)out)[4] = ((const DWORD *)block)[3];
+			((DWORD *)out)[5] = ((const DWORD *)block)[4];
+		}
+	}
 }
 
 // Address: 0x0015C5D0
@@ -1614,175 +1101,49 @@ fail:
 // Status: matching
 // Skins `count` vertices: the position (with the matrix of the first bone index, translation included) and the
 // direction (without it) of each are blended with those of the second bone by the weight at +0xC.
-__declspec(naked) void SkinVertices(float * dest, const float * source, const float * matrices, UINT count, int stride) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	push ebp
-	mov edi, dword ptr [esp + 0x14]
-	mov esi, dword ptr [esp + 0x18]
-	mov ebp, dword ptr [esp + 0x1c]
-	mov ecx, dword ptr [esp + 0x20]
-	mov edx, dword ptr [esp + 0x24]
-L15CC08:
-	mov ebx, dword ptr [esi + 0x10]
-	mov eax, ebx
-	sar ebx, 8
-	and eax, 0xff
-	and ebx, 0xff
-	shl eax, 6
-	shl ebx, 6
-	lea eax, [ebp + eax]
-	lea ebx, [ebp + ebx]
-	movss xmm0, dword ptr [esi]
-	movss xmm1, dword ptr [esi + 4]
-	movss xmm2, dword ptr [esi + 8]
-	shufps xmm0, xmm0, 0
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	mulps xmm0, xmmword ptr [eax]
-	mulps xmm1, xmmword ptr [eax + 0x10]
-	mulps xmm2, xmmword ptr [eax + 0x20]
-	addps xmm0, xmmword ptr [eax + 0x30]
-	addps xmm1, xmm2
-	addps xmm0, xmm1
-	movss xmm1, dword ptr [esi + 0x14]
-	movss xmm2, dword ptr [esi + 0x18]
-	movss xmm3, dword ptr [esi + 0x1c]
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	shufps xmm3, xmm3, 0
-	mulps xmm1, xmmword ptr [eax]
-	mulps xmm2, xmmword ptr [eax + 0x10]
-	mulps xmm3, xmmword ptr [eax + 0x20]
-	addps xmm1, xmm2
-	addps xmm1, xmm3
-	movss xmm2, dword ptr [esi]
-	movss xmm3, dword ptr [esi + 4]
-	movss xmm4, dword ptr [esi + 8]
-	shufps xmm2, xmm2, 0
-	shufps xmm3, xmm3, 0
-	shufps xmm4, xmm4, 0
-	mulps xmm2, xmmword ptr [ebx]
-	mulps xmm3, xmmword ptr [ebx + 0x10]
-	mulps xmm4, xmmword ptr [ebx + 0x20]
-	addps xmm2, xmmword ptr [ebx + 0x30]
-	addps xmm3, xmm4
-	addps xmm2, xmm3
-	movss xmm3, dword ptr [esi + 0x14]
-	movss xmm4, dword ptr [esi + 0x18]
-	movss xmm5, dword ptr [esi + 0x1c]
-	shufps xmm3, xmm3, 0
-	shufps xmm4, xmm4, 0
-	shufps xmm5, xmm5, 0
-	mulps xmm3, xmmword ptr [ebx]
-	mulps xmm4, xmmword ptr [ebx + 0x10]
-	mulps xmm5, xmmword ptr [ebx + 0x20]
-	addps xmm3, xmm4
-	addps xmm3, xmm5
-	movss xmm7, dword ptr [esi + 0xc]
-	shufps xmm7, xmm7, 0
-	subps xmm0, xmm2
-	mulps xmm0, xmm7
-	addps xmm2, xmm0
-	movss dword ptr [edi], xmm2
-	shufps xmm2, xmm2, 0x39
-	movss dword ptr [edi + 4], xmm2
-	shufps xmm2, xmm2, 0x39
-	movss dword ptr [edi + 8], xmm2
-	subps xmm1, xmm3
-	mulps xmm1, xmm7
-	addps xmm3, xmm1
-	movss dword ptr [edi + 0xc], xmm3
-	shufps xmm3, xmm3, 0x39
-	movss dword ptr [edi + 0x10], xmm3
-	shufps xmm3, xmm3, 0x39
-	movss dword ptr [edi + 0x14], xmm3
-	add edi, edx
-	add esi, edx
-	sub edi, 8
-	dec ecx
-	jne L15CC08
-	pop ebp
-	pop edi
-	pop esi
-	pop ebx
-	ret
-	ALIGN 16
-}
+void __cdecl SkinVertices(float *dest, const float *source, const float *matrices, UINT count, int stride) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	const BYTE * bones = (const BYTE *)matrices;
+	for (UINT i = 0; i < count; i++) {
+		const float * v = (const float *)s;
+		UINT index = ((const DWORD *)s)[4];
+		const BYTE * first = bones + ((index & 0xff) << 6);
+		const BYTE * second = bones + (((index >> 8) & 0xff) << 6);
+		__m128 position0 = MeshPoint(v, first);
+		__m128 direction0 = MeshDirection(v + 5, first);
+		__m128 position1 = MeshPoint(v, second);
+		__m128 direction1 = MeshDirection(v + 5, second);
+		__m128 weight = MeshSplat(v + 3);
+		position1 = _mm_add_ps(position1, _mm_mul_ps(_mm_sub_ps(position0, position1), weight));
+		MeshStore3(d, position1);
+		direction1 = _mm_add_ps(direction1, _mm_mul_ps(_mm_sub_ps(direction0, direction1), weight));
+		MeshStore3(d + 0xc, direction1);
+		d += (ptrdiff_t)stride - 8;
+		s += stride;
+	}
 }
 
 // Address: 0x0015CD40
 // Status: matching
 // As SkinVertices for vertices that have only a position.
-__declspec(naked) void SkinPositions(float * dest, const float * source, const float * matrices, UINT count, int stride) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	push ebp
-	mov edi, dword ptr [esp + 0x14]
-	mov esi, dword ptr [esp + 0x18]
-	mov ebp, dword ptr [esp + 0x1c]
-	mov ecx, dword ptr [esp + 0x20]
-	mov edx, dword ptr [esp + 0x24]
-L15CD58:
-	mov ebx, dword ptr [esi + 0x10]
-	mov eax, ebx
-	sar ebx, 8
-	and eax, 0xff
-	and ebx, 0xff
-	shl eax, 6
-	shl ebx, 6
-	lea eax, [ebp + eax]
-	lea ebx, [ebp + ebx]
-	movss xmm0, dword ptr [esi]
-	movss xmm1, dword ptr [esi + 4]
-	movss xmm2, dword ptr [esi + 8]
-	shufps xmm0, xmm0, 0
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	mulps xmm0, xmmword ptr [eax]
-	mulps xmm1, xmmword ptr [eax + 0x10]
-	mulps xmm2, xmmword ptr [eax + 0x20]
-	addps xmm0, xmmword ptr [eax + 0x30]
-	addps xmm1, xmm2
-	addps xmm0, xmm1
-	movss xmm2, dword ptr [esi]
-	movss xmm3, dword ptr [esi + 4]
-	movss xmm4, dword ptr [esi + 8]
-	shufps xmm2, xmm2, 0
-	shufps xmm3, xmm3, 0
-	shufps xmm4, xmm4, 0
-	mulps xmm2, xmmword ptr [ebx]
-	mulps xmm3, xmmword ptr [ebx + 0x10]
-	mulps xmm4, xmmword ptr [ebx + 0x20]
-	addps xmm2, xmmword ptr [ebx + 0x30]
-	addps xmm3, xmm4
-	addps xmm2, xmm3
-	movss xmm7, dword ptr [esi + 0xc]
-	shufps xmm7, xmm7, 0
-	subps xmm0, xmm2
-	mulps xmm0, xmm7
-	addps xmm2, xmm0
-	movss dword ptr [edi], xmm2
-	shufps xmm2, xmm2, 0x39
-	movss dword ptr [edi + 4], xmm2
-	shufps xmm2, xmm2, 0x39
-	movss dword ptr [edi + 8], xmm2
-	add edi, edx
-	add esi, edx
-	sub edi, 8
-	dec ecx
-	jne L15CD58
-	pop ebp
-	pop edi
-	pop esi
-	pop ebx
-	ret
-	ALIGN 16
-}
+void __cdecl SkinPositions(float *dest, const float *source, const float *matrices, UINT count, int stride) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	const BYTE * bones = (const BYTE *)matrices;
+	for (UINT i = 0; i < count; i++) {
+		const float * v = (const float *)s;
+		UINT index = ((const DWORD *)s)[4];
+		const BYTE * first = bones + ((index & 0xff) << 6);
+		const BYTE * second = bones + (((index >> 8) & 0xff) << 6);
+		__m128 position0 = MeshPoint(v, first);
+		__m128 position1 = MeshPoint(v, second);
+		__m128 weight = MeshSplat(v + 3);
+		position1 = _mm_add_ps(position1, _mm_mul_ps(_mm_sub_ps(position0, position1), weight));
+		MeshStore3(d, position1);
+		d += (ptrdiff_t)stride - 8;
+		s += stride;
+	}
 }
 
 // Address: 0x0015CE20
@@ -1805,112 +1166,36 @@ void __stdcall CBufferEntryList::SkinEntry(BufferEntry * entry, const float * ma
 // Address: 0x0015CEC0
 // Status: matching
 // Transforms the position and the direction of each vertex by the matrix its bone index (low byte of the word at +0xC) selects.
-__declspec(naked) void TransformVerticesByBone(float * dest, const float * source, const float * matrices, UINT count, int stride) {
-__asm {
-	push esi
-	push edi
-	push ebx
-	mov edi, dword ptr [esp + 0x10]
-	mov esi, dword ptr [esp + 0x14]
-	mov ebx, dword ptr [esp + 0x18]
-	mov ecx, dword ptr [esp + 0x1c]
-	mov edx, dword ptr [esp + 0x20]
-L15CED7:
-	mov eax, dword ptr [esi + 0xc]
-	and eax, 0xff
-	shl eax, 6
-	lea eax, [ebx + eax]
-	movss xmm0, dword ptr [esi]
-	movss xmm1, dword ptr [esi + 4]
-	movss xmm2, dword ptr [esi + 8]
-	shufps xmm0, xmm0, 0
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	mulps xmm0, xmmword ptr [eax]
-	mulps xmm1, xmmword ptr [eax + 0x10]
-	mulps xmm2, xmmword ptr [eax + 0x20]
-	addps xmm0, xmmword ptr [eax + 0x30]
-	addps xmm1, xmm2
-	addps xmm0, xmm1
-	movss xmm1, dword ptr [esi + 0x10]
-	movss xmm2, dword ptr [esi + 0x14]
-	movss xmm3, dword ptr [esi + 0x18]
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	shufps xmm3, xmm3, 0
-	mulps xmm1, xmmword ptr [eax]
-	mulps xmm2, xmmword ptr [eax + 0x10]
-	mulps xmm3, xmmword ptr [eax + 0x20]
-	addps xmm1, xmm2
-	addps xmm1, xmm3
-	movss dword ptr [edi], xmm0
-	shufps xmm0, xmm0, 0x39
-	movss dword ptr [edi + 4], xmm0
-	shufps xmm0, xmm0, 0x39
-	movss dword ptr [edi + 8], xmm0
-	movss dword ptr [edi + 0xc], xmm1
-	shufps xmm1, xmm1, 0x39
-	movss dword ptr [edi + 0x10], xmm1
-	shufps xmm1, xmm1, 0x39
-	movss dword ptr [edi + 0x14], xmm1
-	add edi, edx
-	add esi, edx
-	sub edi, 4
-	dec ecx
-	jne L15CED7
-	pop ebx
-	pop edi
-	pop esi
-	ret
-}
+void __cdecl TransformVerticesByBone(float *dest, const float *source, const float *matrices, UINT count, int stride) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	const BYTE * bones = (const BYTE *)matrices;
+	for (UINT i = 0; i < count; i++) {
+		const float * v = (const float *)s;
+		const BYTE * m = bones + ((((const DWORD *)s)[3] & 0xff) << 6);
+		__m128 position = MeshPoint(v, m);
+		__m128 direction = MeshDirection(v + 4, m);
+		MeshStore3(d, position);
+		MeshStore3(d + 0xc, direction);
+		d += (ptrdiff_t)stride - 4;
+		s += stride;
+	}
 }
 
 // Address: 0x0015CF80
 // Status: matching
 // As TransformVerticesByBone for vertices that have only a position.
-__declspec(naked) void TransformPositionsByBone(float * dest, const float * source, const float * matrices, UINT count, int stride) {
-__asm {
-	push esi
-	push edi
-	push ebx
-	mov edi, dword ptr [esp + 0x10]
-	mov esi, dword ptr [esp + 0x14]
-	mov ebx, dword ptr [esp + 0x18]
-	mov ecx, dword ptr [esp + 0x1c]
-	mov edx, dword ptr [esp + 0x20]
-L15CF97:
-	mov eax, dword ptr [esi + 0xc]
-	and eax, 0xff
-	shl eax, 6
-	lea eax, [ebx + eax]
-	movss xmm0, dword ptr [esi]
-	movss xmm1, dword ptr [esi + 4]
-	movss xmm2, dword ptr [esi + 8]
-	shufps xmm0, xmm0, 0
-	shufps xmm1, xmm1, 0
-	shufps xmm2, xmm2, 0
-	mulps xmm0, xmmword ptr [eax]
-	mulps xmm1, xmmword ptr [eax + 0x10]
-	mulps xmm2, xmmword ptr [eax + 0x20]
-	addps xmm0, xmmword ptr [eax + 0x30]
-	addps xmm1, xmm2
-	addps xmm0, xmm1
-	movss dword ptr [edi], xmm0
-	shufps xmm0, xmm0, 0x39
-	movss dword ptr [edi + 4], xmm0
-	shufps xmm0, xmm0, 0x39
-	movss dword ptr [edi + 8], xmm0
-	add edi, edx
-	add esi, edx
-	sub edi, 4
-	dec ecx
-	jne L15CF97
-	pop ebx
-	pop edi
-	pop esi
-	ret
-	ALIGN 16
-}
+void __cdecl TransformPositionsByBone(float *dest, const float *source, const float *matrices, UINT count, int stride) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * s = (const BYTE *)source;
+	const BYTE * bones = (const BYTE *)matrices;
+	for (UINT i = 0; i < count; i++) {
+		const float * v = (const float *)s;
+		const BYTE * m = bones + ((((const DWORD *)s)[3] & 0xff) << 6);
+		MeshStore3(d, MeshPoint(v, m));
+		d += (ptrdiff_t)stride - 4;
+		s += stride;
+	}
 }
 
 // Address: 0x0015D000
@@ -1933,102 +1218,50 @@ void __stdcall CBufferEntryList::SkinEntryByBone(BufferEntry * entry, const floa
 // Address: 0x0015D0A0
 // Status: matching
 // Interpolates the positions of two vertex arrays by t.
-__declspec(naked) void InterpolatePositions(float * dest, const float * from, const float * to, UINT count, int stride, float t) {
-__asm {
-	push ebx
-	push edi
-	mov edi, dword ptr [esp + 0xc]
-	mov eax, dword ptr [esp + 0x10]
-	mov ebx, dword ptr [esp + 0x14]
-	mov ecx, dword ptr [esp + 0x18]
-	mov edx, dword ptr [esp + 0x1c]
-	movss xmm7, dword ptr [esp + 0x20]
-	shufps xmm7, xmm7, 0
-L15D0C0:
-	movups xmm0, xmmword ptr [eax]
-	movups xmm1, xmmword ptr [ebx]
-	subps xmm1, xmm0
-	mulps xmm1, xmm7
-	addps xmm1, xmm0
-	movss dword ptr [edi], xmm1
-	shufps xmm1, xmm1, 0x39
-	movss dword ptr [edi + 4], xmm1
-	shufps xmm1, xmm1, 0x39
-	movss dword ptr [edi + 8], xmm1
-	add eax, edx
-	add ebx, edx
-	add edi, edx
-	dec ecx
-	jne L15D0C0
-	pop edi
-	pop ebx
-	ret
-	ALIGN 16
-}
+void __cdecl InterpolatePositions(float *dest, const float *from, const float *to, UINT count, int stride, float t) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * a = (const BYTE *)from;
+	const BYTE * b = (const BYTE *)to;
+	__m128 factor = _mm_set1_ps(t);
+	for (UINT i = 0; i < count; i++) {
+		__m128 f = _mm_loadu_ps((const float *)a);
+		__m128 r = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps((const float *)b), f), factor), f);
+		MeshStore3(d, r);
+		a += stride;
+		b += stride;
+		d += stride;
+	}
 }
 
 // Address: 0x0015D100
 // Status: matching
 // Interpolates the positions of two vertex arrays by t, and the directions at directionOffset, which it normalises.
-__declspec(naked) void InterpolateVertices(float * dest, const float * from, const float * to, UINT count, int stride, float t, int directionOffset) {
-__asm {
-	push ebx
-	push esi
-	push edi
-	mov edi, dword ptr [esp + 0x10]
-	mov eax, dword ptr [esp + 0x14]
-	mov ebx, dword ptr [esp + 0x18]
-	mov ecx, dword ptr [esp + 0x1c]
-	mov edx, dword ptr [esp + 0x20]
-	mov esi, dword ptr [esp + 0x28]
-	movss xmm7, dword ptr [esp + 0x24]
-	shufps xmm7, xmm7, 0
-L15D125:
-	movups xmm0, xmmword ptr [eax]
-	movups xmm1, xmmword ptr [ebx]
-	movups xmm2, xmmword ptr [eax + esi]
-	movups xmm3, xmmword ptr [ebx + esi]
-	prefetchnta byte ptr [edi]
-	subps xmm1, xmm0
-	subps xmm3, xmm2
-	mulps xmm1, xmm7
-	mulps xmm3, xmm7
-	addps xmm0, xmm1
-	addps xmm3, xmm2
-	movss xmm1, xmm3
-	shufps xmm3, xmm3, 0x39
-	movss xmm2, xmm3
-	shufps xmm3, xmm3, 0x39
-	movss xmm4, xmm1
-	movss xmm5, xmm2
-	movss xmm6, xmm3
-	mulss xmm4, xmm1
-	mulss xmm5, xmm2
-	mulss xmm6, xmm3
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	rsqrtss xmm4, xmm4
-	mulss xmm1, xmm4
-	mulss xmm2, xmm4
-	mulss xmm3, xmm4
-	movss dword ptr [edi], xmm0
-	shufps xmm0, xmm0, 0x39
-	movss dword ptr [edi + 4], xmm0
-	shufps xmm0, xmm0, 0x39
-	movss dword ptr [edi + 8], xmm0
-	movss dword ptr [edi + esi], xmm1
-	movss dword ptr [edi + esi + 4], xmm2
-	movss dword ptr [edi + esi + 8], xmm3
-	add eax, edx
-	add ebx, edx
-	add edi, edx
-	dec ecx
-	jne L15D125
-	pop edi
-	pop esi
-	pop ebx
-	ret
-}
+void __cdecl InterpolateVertices(float *dest, const float *from, const float *to, UINT count, int stride, float t, int directionOffset) {
+	BYTE * d = (BYTE *)dest;
+	const BYTE * a = (const BYTE *)from;
+	const BYTE * b = (const BYTE *)to;
+	__m128 factor = _mm_set1_ps(t);
+	for (UINT i = 0; i < count; i++) {
+		__m128 fromPosition = _mm_loadu_ps((const float *)a);
+		__m128 toPosition = _mm_loadu_ps((const float *)b);
+		__m128 fromDirection = _mm_loadu_ps((const float *)(a + directionOffset));
+		__m128 toDirection = _mm_loadu_ps((const float *)(b + directionOffset));
+		_mm_prefetch((const char *)d, _MM_HINT_NTA);
+		__m128 position = _mm_add_ps(fromPosition, _mm_mul_ps(_mm_sub_ps(toPosition, fromPosition), factor));
+		__m128 direction = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(toDirection, fromDirection), factor), fromDirection);
+		float x = _mm_cvtss_f32(direction);
+		float y = _mm_cvtss_f32(_mm_shuffle_ps(direction, direction, 1));
+		float z = _mm_cvtss_f32(_mm_shuffle_ps(direction, direction, 2));
+		float r = ReciprocalSqrt((x * x + y * y) + z * z);
+		MeshStore3(d, position);
+		float * out = (float *)(d + directionOffset);
+		out[0] = x * r;
+		out[1] = y * r;
+		out[2] = z * r;
+		a += stride;
+		b += stride;
+		d += stride;
+	}
 }
 
 

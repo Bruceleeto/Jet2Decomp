@@ -231,6 +231,13 @@ void WINAPI Sleep(DWORD dwMilliseconds);
 
 /* not among the prototypes above: inline or in assembly in the XDK */
 void WINAPI D3DDevice_SetRenderState_Simple(DWORD Method, DWORD Value);
+HRESULT __stdcall IDirectSoundBuffer_SetConeOutsideVolume(LPDIRECTSOUNDBUFFER pBuffer, LONG lConeOutsideVolume, DWORD dwFlags);
+HRESULT __stdcall IDirectSoundBuffer_SetMode(LPDIRECTSOUNDBUFFER pBuffer, DWORD dwMode, DWORD dwFlags);
+HRESULT __stdcall IDirectSoundBuffer_SetI3DL2Source(LPDIRECTSOUNDBUFFER pBuffer, LPCDSI3DL2BUFFER pds3db, DWORD dwFlags);
+HRESULT __stdcall IDirectSoundBuffer_SetLoopRegion(LPDIRECTSOUNDBUFFER pBuffer, DWORD dwLoopStart, DWORD dwLoopLength);
+HRESULT __stdcall IDirectSoundBuffer_SetBufferData(LPDIRECTSOUNDBUFFER pBuffer, LPVOID pvBufferData, DWORD dwBufferBytes);
+HRESULT WINAPI Direct3D_CheckDeviceFormat(UINT Adapter, DWORD DeviceType, DWORD AdapterFormat, DWORD Usage, DWORD RType, DWORD CheckFormat);
+HRESULT WINAPI Direct3D_CheckDepthStencilMatch(UINT Adapter, DWORD DeviceType, DWORD AdapterFormat, DWORD RenderTargetFormat, DWORD DepthStencilFormat);
 void WINAPI XGSetVertexBufferHeader(UINT Length, DWORD Usage, DWORD FVF, DWORD Pool, D3DVertexBuffer * pBuffer, UINT Data);
 void WINAPI XGSetIndexBufferHeader(UINT Length, DWORD Usage, DWORD Format, DWORD Pool, D3DIndexBuffer * pBuffer, UINT Data);
 void WINAPI XGSetSurfaceHeader(UINT Width, UINT Height, D3DFORMAT Format, D3DSurface * pSurface, UINT Data, UINT Pitch);
@@ -256,5 +263,51 @@ int __cdecl wsprintfA(LPSTR lpOut, LPCSTR lpFmt, ...);
 
 #ifdef __cplusplus
 }
+
+/* the C++ names of the same functions */
+struct IDirectSound
+{
+    __inline HRESULT __stdcall CreateSoundBuffer(LPCDSBUFFERDESC pdsbd, LPDIRECTSOUNDBUFFER *ppBuffer, LPUNKNOWN pUnkOuter)
+    {
+        return IDirectSound_CreateSoundBuffer(this, pdsbd, ppBuffer, pUnkOuter);
+    }
+};
+struct IDirectSoundBuffer
+{
+    __inline ULONG __stdcall AddRef(void) { return IDirectSoundBuffer_AddRef(this); }
+    __inline ULONG __stdcall Release(void) { return IDirectSoundBuffer_Release(this); }
+    __inline HRESULT __stdcall SetFrequency(DWORD dwFrequency) { return IDirectSoundBuffer_SetFrequency(this, dwFrequency); }
+    __inline HRESULT __stdcall SetVolume(LONG lVolume) { return IDirectSoundBuffer_SetVolume(this, lVolume); }
+    __inline HRESULT __stdcall SetLFO(LPCDSLFODESC pLFODesc) { return IDirectSoundBuffer_SetLFO(this, pLFODesc); }
+    __inline HRESULT __stdcall SetEG(LPCDSENVELOPEDESC pEnvelopeDesc) { return IDirectSoundBuffer_SetEG(this, pEnvelopeDesc); }
+    __inline HRESULT __stdcall SetFilter(LPCDSFILTERDESC pFilterDesc) { return IDirectSoundBuffer_SetFilter(this, pFilterDesc); }
+    __inline HRESULT __stdcall SetMixBins(LPCDSMIXBINS pMixBins) { return IDirectSoundBuffer_SetMixBins(this, pMixBins); }
+    __inline HRESULT __stdcall SetAllParameters(LPCDS3DBUFFER pds3db, DWORD dwApply) { return IDirectSoundBuffer_SetAllParameters(this, pds3db, dwApply); }
+    __inline HRESULT __stdcall SetConeOutsideVolume(LONG lConeOutsideVolume, DWORD dwApply) { return IDirectSoundBuffer_SetConeOutsideVolume(this, lConeOutsideVolume, dwApply); }
+    __inline HRESULT __stdcall SetMaxDistance(FLOAT flMaxDistance, DWORD dwApply) { return IDirectSoundBuffer_SetMaxDistance(this, flMaxDistance, dwApply); }
+    __inline HRESULT __stdcall SetMinDistance(FLOAT flMinDistance, DWORD dwApply) { return IDirectSoundBuffer_SetMinDistance(this, flMinDistance, dwApply); }
+    __inline HRESULT __stdcall SetMode(DWORD dwMode, DWORD dwApply) { return IDirectSoundBuffer_SetMode(this, dwMode, dwApply); }
+    __inline HRESULT __stdcall SetDistanceFactor(FLOAT flDistanceFactor, DWORD dwApply) { return IDirectSoundBuffer_SetDistanceFactor(this, flDistanceFactor, dwApply); }
+    __inline HRESULT __stdcall SetDopplerFactor(FLOAT flDopplerFactor, DWORD dwApply) { return IDirectSoundBuffer_SetDopplerFactor(this, flDopplerFactor, dwApply); }
+    __inline HRESULT __stdcall SetRolloffFactor(FLOAT flRolloffFactor, DWORD dwApply) { return IDirectSoundBuffer_SetRolloffFactor(this, flRolloffFactor, dwApply); }
+    __inline HRESULT __stdcall SetI3DL2Source(LPCDSI3DL2BUFFER pds3db, DWORD dwApply) { return IDirectSoundBuffer_SetI3DL2Source(this, pds3db, dwApply); }
+    __inline HRESULT __stdcall Play(DWORD dwReserved1, DWORD dwReserved2, DWORD dwFlags) { return IDirectSoundBuffer_Play(this, dwReserved1, dwReserved2, dwFlags); }
+    __inline HRESULT __stdcall Stop(void) { return IDirectSoundBuffer_Stop(this); }
+    __inline HRESULT __stdcall SetLoopRegion(DWORD dwLoopStart, DWORD dwLoopLength) { return IDirectSoundBuffer_SetLoopRegion(this, dwLoopStart, dwLoopLength); }
+    __inline HRESULT __stdcall GetStatus(LPDWORD pdwStatus) { return IDirectSoundBuffer_GetStatus(this, pdwStatus); }
+    __inline HRESULT __stdcall GetCurrentPosition(LPDWORD pdwPlayCursor, LPDWORD pdwWriteCursor) { return IDirectSoundBuffer_GetCurrentPosition(this, pdwPlayCursor, pdwWriteCursor); }
+    __inline HRESULT __stdcall SetCurrentPosition(DWORD dwPlayCursor) { return IDirectSoundBuffer_SetCurrentPosition(this, dwPlayCursor); }
+    __inline HRESULT __stdcall SetBufferData(LPVOID pvBufferData, DWORD dwBufferBytes) { return IDirectSoundBuffer_SetBufferData(this, pvBufferData, dwBufferBytes); }
+    __inline HRESULT __stdcall Lock(DWORD dwOffset, DWORD dwBytes, LPVOID *ppvAudioPtr1, LPDWORD pdwAudioBytes1, LPVOID *ppvAudioPtr2, LPDWORD pdwAudioBytes2, DWORD dwFlags) { return IDirectSoundBuffer_Lock(this, dwOffset, dwBytes, ppvAudioPtr1, pdwAudioBytes1, ppvAudioPtr2, pdwAudioBytes2, dwFlags); }
+    __inline HRESULT __stdcall Unlock(LPVOID pvLock1, DWORD dwLockSize1, LPVOID pvLock2, DWORD dwLockSize2) { return IDirectSoundBuffer_Unlock(this, pvLock1, dwLockSize1, pvLock2, dwLockSize2); }
+};
+struct Direct3D {
+	static HRESULT WINAPI CheckDeviceFormat(UINT adapter, DWORD type, DWORD adapterFormat, DWORD usage, DWORD resource, DWORD format) {
+		return Direct3D_CheckDeviceFormat(adapter, type, adapterFormat, usage, resource, format);
+	}
+	static HRESULT WINAPI CheckDepthStencilMatch(UINT adapter, DWORD type, DWORD adapterFormat, DWORD target, DWORD depth) {
+		return Direct3D_CheckDepthStencilMatch(adapter, type, adapterFormat, target, depth);
+	}
+};
 #endif
 #endif

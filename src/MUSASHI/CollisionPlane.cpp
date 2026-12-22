@@ -48,797 +48,275 @@ DWORD g_scratchDword_MAYBE = 0;
 // Address: 0x00264B80
 float g_scratchFloat = 0;
 
+#include <math.h>
+#include <xmmintrin.h>
+#include "piii.h"
+
+// sqrtss
+static inline float CpSqrt(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
+
+// (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2], as the assembly sums its three products
+static inline float CpDot(const float * a, const float * b) {
+	return (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+}
+
+// The squared length of the vector from b to a, summed x, y, z
+static inline float CpDistance2(const float * a, const float * b) {
+	float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+	return (x * x + y * y) + z * z;
+}
+
+// Whether the point is inside the triangle, seen along one axis: i0 and i1 are the two axes kept, `normal` the
+// plane's normal along the third; the corners as seen from the point wind the way the normal says (the sign of
+// each cross term, tested as the original does: with a normal that is not negative every term must be >=, else
+// no term may be >)
+static inline BOOL CpInTriangle(const TrianglePlane * t, const float * p, int i0, int i1, float normal) {
+	const float * a = (const float *)&t->point;
+	const float * b = t->cornerB;
+	const float * c = t->cornerC;
+	float a0 = a[i0] - p[i0], a1 = a[i1] - p[i1];
+	float b0 = b[i0] - p[i0], b1 = b[i1] - p[i1];
+	float c0 = c[i0] - p[i0], c1 = c[i1] - p[i1];
+	if (normal >= 0.0f) {
+		return (a0 * b1 >= a1 * b0) && (b0 * c1 >= b1 * c0) && (c0 * a1 >= c1 * a0);
+	}
+	return !(a0 * b1 > a1 * b0) && !(b0 * c1 > b1 * c0) && !(c0 * a1 > c1 * a0);
+}
+
 // Address: 0x0014B7A0
 // Status: matching
-__declspec(naked) BOOL __fastcall SpheresOverlap(float * out, float * sphereA, float * sphereB) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [edx]
-	subss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [edx+4]
-	subss xmm1, dword ptr [eax+4]
-	movss xmm2, dword ptr [edx+8]
-	subss xmm2, dword ptr [eax+8]
-	movss xmm3, dword ptr [edx+0xc]
-	addss xmm3, dword ptr [eax+0xc]
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	mulss xmm3, xmm3
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	test ecx, ecx
-	je L_14B7EA
-	movss dword ptr [ecx], xmm0
-L_14B7EA:
-	xor ecx, ecx
-	mov eax, 1
-	comiss xmm0, xmm3
-	cmova eax, ecx
-	ret 4
-	ALIGN 16
-}
+BOOL __fastcall SpheresOverlap(float *out, float *sphereA, float *sphereB) {
+	float x = sphereA[0] - sphereB[0], y = sphereA[1] - sphereB[1], z = sphereA[2] - sphereB[2];
+	float radius = sphereA[3] + sphereB[3];
+	float distance2 = (x * x + y * y) + z * z;
+	radius = radius * radius;
+	if (out != NULL) {
+		*out = distance2;
+	}
+	return !(distance2 > radius);
 }
 
 // Address: 0x0014B800
 // Status: matching
-__declspec(naked) BOOL __fastcall IsPointBetween(float * segment, float * point) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	movss xmm3, dword ptr [ecx+0x20]
-	movss xmm4, dword ptr [ecx+0x24]
-	movss xmm5, dword ptr [ecx+0x28]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+4]
-	subss xmm2, dword ptr [edx+8]
-	subss xmm3, dword ptr [edx]
-	subss xmm4, dword ptr [edx+4]
-	subss xmm5, dword ptr [edx+8]
-	mulss xmm0, xmm3
-	mulss xmm1, xmm4
-	mulss xmm2, xmm5
-	addss xmm0, xmm1
-	xorps xmm6, xmm6
-	addss xmm0, xmm2
-	comiss xmm0, xmm6
-	ja L_14B85B
-	mov eax, 1
-	ret
-L_14B85B:
-	xor eax, eax
-	ret
-	ALIGN 16
-}
+BOOL __fastcall IsPointBetween(float *segment, float *point) {
+	const SegmentRecord * s = (const SegmentRecord *)segment;
+	float a0 = s->start.x - point[0], a1 = s->start.y - point[1], a2 = s->start.z - point[2];
+	float b0 = s->end.x - point[0], b1 = s->end.y - point[1], b2 = s->end.z - point[2];
+	float dot = (a0 * b0 + a1 * b1) + a2 * b2;
+	return !(dot > 0.0f);
 }
 
 // Address: 0x0014B860
 // Status: matching
-__declspec(naked) float __fastcall DistanceToLine(float * out, float * point, float * line) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax+4]
-	movss xmm2, dword ptr [eax+8]
-	subss xmm0, dword ptr [edx]
-	subss xmm1, dword ptr [edx+4]
-	subss xmm2, dword ptr [edx+8]
-	movss xmm4, dword ptr [eax+0x10]
-	movss xmm5, dword ptr [eax+0x14]
-	movss xmm6, dword ptr [eax+0x18]
-	mulss xmm0, xmm4
-	mulss xmm1, xmm5
-	mulss xmm2, xmm6
-	addss xmm1, xmm0
-	addss xmm1, xmm2
-	xorps xmm0, xmm0
-	subss xmm0, xmm1
-	mulss xmm4, xmm0
-	mulss xmm5, xmm0
-	mulss xmm6, xmm0
-	addss xmm4, dword ptr [eax]
-	addss xmm5, dword ptr [eax+4]
-	addss xmm6, dword ptr [eax+8]
-	test ecx, ecx
-	je L_14B8D6
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-L_14B8D6:
-	subss xmm4, dword ptr [edx]
-	subss xmm5, dword ptr [edx+4]
-	subss xmm6, dword ptr [edx+8]
-	mulss xmm4, xmm4
-	mulss xmm5, xmm5
-	mulss xmm6, xmm6
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	sqrtss xmm4, xmm4
-	movss dword ptr [g_scratchFloat], xmm4
-	fld dword ptr [g_scratchFloat]
-	ret 4
-	ALIGN 16
-}
+float __fastcall DistanceToLine(float *out, float *point, float *line) {
+	const PlaneLine * l = (const PlaneLine *)line;
+	float d0 = l->point.x - point[0], d1 = l->point.y - point[1], d2 = l->point.z - point[2];
+	float along = (d0 * l->direction.x + d1 * l->direction.y) + d2 * l->direction.z;
+	along = 0.0f - along;
+	float x = l->direction.x * along + l->point.x;
+	float y = l->direction.y * along + l->point.y;
+	float z = l->direction.z * along + l->point.z;
+	if (out != NULL) {
+		out[0] = x;
+		out[1] = y;
+		out[2] = z;
+	}
+	x = x - point[0];
+	y = y - point[1];
+	z = z - point[2];
+	return CpSqrt((x * x + y * y) + z * z);
 }
 
 // Address: 0x0014B910
 // Status: matching
-__declspec(naked) void __cdecl MakeSegment(float * out, float * start, float * end) {
-__asm {
-	mov eax, dword ptr [esp+8]
-	mov ecx, dword ptr [esp+0xc]
-	mov edx, dword ptr [esp+4]
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax+4]
-	movss xmm2, dword ptr [eax+8]
-	movss xmm4, dword ptr [ecx]
-	movss xmm5, dword ptr [ecx+4]
-	movss xmm6, dword ptr [ecx+8]
-	movss dword ptr [edx], xmm0
-	movss dword ptr [edx+4], xmm1
-	movss dword ptr [edx+8], xmm2
-	movss dword ptr [edx+0x20], xmm4
-	movss dword ptr [edx+0x24], xmm5
-	movss dword ptr [edx+0x28], xmm6
-	subss xmm4, xmm0
-	subss xmm5, xmm1
-	subss xmm6, xmm2
-	movss xmm0, xmm4
-	movss xmm1, xmm5
-	movss xmm2, xmm6
-	mulss xmm4, xmm4
-	mulss xmm5, xmm5
-	mulss xmm6, xmm6
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	rsqrtss xmm4, xmm4
-	mulss xmm0, xmm4
-	mulss xmm1, xmm4
-	mulss xmm2, xmm4
-	movss dword ptr [edx+0x10], xmm0
-	movss dword ptr [edx+0x14], xmm1
-	movss dword ptr [edx+0x18], xmm2
-	ret
-	ALIGN 16
-}
+void __cdecl MakeSegment(float *out, float *start, float *end) {
+	SegmentRecord * s = (SegmentRecord *)out;
+	float s0 = start[0], s1 = start[1], s2 = start[2];
+	float e0 = end[0], e1 = end[1], e2 = end[2];
+	s->start.x = s0;
+	s->start.y = s1;
+	s->start.z = s2;
+	s->end.x = e0;
+	s->end.y = e1;
+	s->end.z = e2;
+	float d0 = e0 - s0, d1 = e1 - s1, d2 = e2 - s2;
+	float r = ReciprocalSqrt((d0 * d0 + d1 * d1) + d2 * d2);
+	s->direction.x = d0 * r;
+	s->direction.y = d1 * r;
+	s->direction.z = d2 * r;
 }
 
 // Address: 0x0014B9B0
 // Status: matching
-__declspec(naked) BOOL __fastcall IsInTriangleYZ(float * triangle, float * point) {
-__asm {
-	movss xmm0, dword ptr [ecx+4]
-	movss xmm1, dword ptr [ecx+8]
-	mov eax, dword ptr [ecx+0x20]
-	movss xmm2, dword ptr [eax+4]
-	movss xmm3, dword ptr [eax+8]
-	mov eax, dword ptr [ecx+0x24]
-	movss xmm4, dword ptr [eax+4]
-	movss xmm5, dword ptr [eax+8]
-	movss xmm6, dword ptr [edx+4]
-	movss xmm7, dword ptr [edx+8]
-	subss xmm0, xmm6
-	subss xmm1, xmm7
-	subss xmm2, xmm6
-	subss xmm3, xmm7
-	subss xmm4, xmm6
-	subss xmm5, xmm7
-	movss xmm7, dword ptr [ecx+0x10]
-	xorps xmm6, xmm6
-	comiss xmm7, xmm6
-	jb L_14BA50
-	movss xmm6, xmm0
-	movss xmm7, xmm1
-	mulss xmm6, xmm3
-	mulss xmm7, xmm2
-	comiss xmm6, xmm7
-	jb L_14BAA0
-	movss xmm6, xmm2
-	movss xmm7, xmm3
-	mulss xmm6, xmm5
-	mulss xmm7, xmm4
-	comiss xmm6, xmm7
-	jb L_14BAA0
-	movss xmm6, xmm4
-	movss xmm7, xmm5
-	mulss xmm6, xmm1
-	mulss xmm7, xmm0
-	comiss xmm6, xmm7
-	jb L_14BAA0
-	mov eax, 1
-	ret
-	ALIGN 16
-L_14BA50:
-	movss xmm6, xmm0
-	movss xmm7, xmm1
-	mulss xmm6, xmm3
-	mulss xmm7, xmm2
-	comiss xmm6, xmm7
-	ja L_14BAA0
-	movss xmm6, xmm2
-	movss xmm7, xmm3
-	mulss xmm6, xmm5
-	mulss xmm7, xmm4
-	comiss xmm6, xmm7
-	ja L_14BAA0
-	movss xmm6, xmm4
-	movss xmm7, xmm5
-	mulss xmm6, xmm1
-	mulss xmm7, xmm0
-	comiss xmm6, xmm7
-	ja L_14BAA0
-	mov eax, 1
-	ret
-	ALIGN 16
-L_14BAA0:
-	xor eax, eax
-	ret
-	ALIGN 16
-}
+BOOL __fastcall IsInTriangleYZ(float *triangle, float *point) {
+	const TrianglePlane * t = (const TrianglePlane *)triangle;
+	return CpInTriangle(t, point, 1, 2, t->normal.x);
 }
 
 // Address: 0x0014BAB0
 // Status: matching
-__declspec(naked) BOOL __fastcall IsInTriangleXZ(float * triangle, float * point) {
-__asm {
-	movss xmm0, dword ptr [ecx+8]
-	movss xmm1, dword ptr [ecx]
-	mov eax, dword ptr [ecx+0x20]
-	movss xmm2, dword ptr [eax+8]
-	movss xmm3, dword ptr [eax]
-	mov eax, dword ptr [ecx+0x24]
-	movss xmm4, dword ptr [eax+8]
-	movss xmm5, dword ptr [eax]
-	movss xmm6, dword ptr [edx+8]
-	movss xmm7, dword ptr [edx]
-	subss xmm0, xmm6
-	subss xmm1, xmm7
-	subss xmm2, xmm6
-	subss xmm3, xmm7
-	subss xmm4, xmm6
-	subss xmm5, xmm7
-	movss xmm7, dword ptr [ecx+0x14]
-	xorps xmm6, xmm6
-	comiss xmm7, xmm6
-	jb L_14BB50
-	movss xmm6, xmm0
-	movss xmm7, xmm1
-	mulss xmm6, xmm3
-	mulss xmm7, xmm2
-	comiss xmm6, xmm7
-	jb L_14BBA0
-	movss xmm6, xmm2
-	movss xmm7, xmm3
-	mulss xmm6, xmm5
-	mulss xmm7, xmm4
-	comiss xmm6, xmm7
-	jb L_14BBA0
-	movss xmm6, xmm4
-	movss xmm7, xmm5
-	mulss xmm6, xmm1
-	mulss xmm7, xmm0
-	comiss xmm6, xmm7
-	jb L_14BBA0
-	mov eax, 1
-	ret
-	ALIGN 16
-L_14BB50:
-	movss xmm6, xmm0
-	movss xmm7, xmm1
-	mulss xmm6, xmm3
-	mulss xmm7, xmm2
-	comiss xmm6, xmm7
-	ja L_14BBA0
-	movss xmm6, xmm2
-	movss xmm7, xmm3
-	mulss xmm6, xmm5
-	mulss xmm7, xmm4
-	comiss xmm6, xmm7
-	ja L_14BBA0
-	movss xmm6, xmm4
-	movss xmm7, xmm5
-	mulss xmm6, xmm1
-	mulss xmm7, xmm0
-	comiss xmm6, xmm7
-	ja L_14BBA0
-	mov eax, 1
-	ret
-	ALIGN 16
-L_14BBA0:
-	xor eax, eax
-	ret
-	ALIGN 16
-}
+BOOL __fastcall IsInTriangleXZ(float *triangle, float *point) {
+	const TrianglePlane * t = (const TrianglePlane *)triangle;
+	return CpInTriangle(t, point, 2, 0, t->normal.y);
 }
 
 // Address: 0x0014BBB0
 // Status: matching
-__declspec(naked) BOOL __fastcall IsInTriangleXY(float * triangle, float * point) {
-__asm {
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	mov eax, dword ptr [ecx+0x20]
-	movss xmm2, dword ptr [eax]
-	movss xmm3, dword ptr [eax+4]
-	mov eax, dword ptr [ecx+0x24]
-	movss xmm4, dword ptr [eax]
-	movss xmm5, dword ptr [eax+4]
-	movss xmm6, dword ptr [edx]
-	movss xmm7, dword ptr [edx+4]
-	subss xmm0, xmm6
-	subss xmm1, xmm7
-	subss xmm2, xmm6
-	subss xmm3, xmm7
-	subss xmm4, xmm6
-	subss xmm5, xmm7
-	movss xmm7, dword ptr [ecx+0x18]
-	xorps xmm6, xmm6
-	comiss xmm7, xmm6
-	jb L_14BC50
-	movss xmm6, xmm0
-	movss xmm7, xmm1
-	mulss xmm6, xmm3
-	mulss xmm7, xmm2
-	comiss xmm6, xmm7
-	jb L_14BCA0
-	movss xmm6, xmm2
-	movss xmm7, xmm3
-	mulss xmm6, xmm5
-	mulss xmm7, xmm4
-	comiss xmm6, xmm7
-	jb L_14BCA0
-	movss xmm6, xmm4
-	movss xmm7, xmm5
-	mulss xmm6, xmm1
-	mulss xmm7, xmm0
-	comiss xmm6, xmm7
-	jb L_14BCA0
-	mov eax, 1
-	ret
-	ALIGN 16
-L_14BC50:
-	movss xmm6, xmm0
-	movss xmm7, xmm1
-	mulss xmm6, xmm3
-	mulss xmm7, xmm2
-	comiss xmm6, xmm7
-	ja L_14BCA0
-	movss xmm6, xmm2
-	movss xmm7, xmm3
-	mulss xmm6, xmm5
-	mulss xmm7, xmm4
-	comiss xmm6, xmm7
-	ja L_14BCA0
-	movss xmm6, xmm4
-	movss xmm7, xmm5
-	mulss xmm6, xmm1
-	mulss xmm7, xmm0
-	comiss xmm6, xmm7
-	ja L_14BCA0
-	mov eax, 1
-	ret
-	ALIGN 16
-L_14BCA0:
-	xor eax, eax
-	ret
-	ALIGN 16
-}
+BOOL __fastcall IsInTriangleXY(float *triangle, float *point) {
+	const TrianglePlane * t = (const TrianglePlane *)triangle;
+	return CpInTriangle(t, point, 0, 1, t->normal.z);
 }
 
 // Address: 0x0014BCB0
 // Status: matching
-__declspec(naked) BOOL __fastcall IsInTriangle(float * triangle, float * point) {
-__asm {
-	movss xmm3, dword ptr [g_absMaskData]
-	movss xmm0, dword ptr [ecx+0x10]
-	movss xmm1, dword ptr [ecx+0x14]
-	movss xmm2, dword ptr [ecx+0x18]
-	andps xmm0, xmm3
-	andps xmm1, xmm3
-	andps xmm2, xmm3
-	comiss xmm0, xmm1
-	jb L_14BCE0
-	comiss xmm0, xmm2
-	jb L_14BCF0
-	jmp IsInTriangleYZ
-	ALIGN 16
-L_14BCE0:
-	comiss xmm1, xmm2
-	jb L_14BCF0
-	jmp IsInTriangleXZ
-	ALIGN 16
-L_14BCF0:
-	jmp IsInTriangleXY
-	ALIGN 16
-}
+BOOL __fastcall IsInTriangle(float *triangle, float *point) {
+	const TrianglePlane * t = (const TrianglePlane *)triangle;
+	float x = fabsf(t->normal.x), y = fabsf(t->normal.y), z = fabsf(t->normal.z);
+	if (x >= y) {
+		if (x >= z) {
+			return IsInTriangleYZ(triangle, point);
+		}
+	} else if (y >= z) {
+		return IsInTriangleXZ(triangle, point);
+	}
+	return IsInTriangleXY(triangle, point);
 }
 
 // Address: 0x0014BD00
 // Status: matching
-__declspec(naked) float __fastcall DistanceToPlane(float * out, float * point, float * plane) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [eax+0x10]
-	movss xmm1, dword ptr [eax+0x14]
-	movss xmm2, dword ptr [eax+0x18]
-	movss xmm3, dword ptr [eax+0xc]
-	movss xmm4, xmm0
-	movss xmm5, xmm1
-	movss xmm6, xmm2
-	mulss xmm0, dword ptr [edx]
-	mulss xmm1, dword ptr [edx+4]
-	mulss xmm2, dword ptr [edx+8]
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	subss xmm3, xmm0
-	movss dword ptr [g_scratchFloat], xmm3
-	test ecx, ecx
-	je L_14BD72
-	mulss xmm4, xmm3
-	mulss xmm5, xmm3
-	mulss xmm6, xmm3
-	addss xmm4, dword ptr [edx]
-	addss xmm5, dword ptr [edx+4]
-	addss xmm6, dword ptr [edx+8]
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-L_14BD72:
-	fld dword ptr [g_scratchFloat]
-	fabs
-	ret 4
-	ALIGN 16
-}
+float __fastcall DistanceToPlane(float *out, float *point, float *plane) {
+	const CollisionPlane * p = (const CollisionPlane *)plane;
+	float n0 = p->normal.x, n1 = p->normal.y, n2 = p->normal.z;
+	float dot = (n0 * point[0] + n1 * point[1]) + n2 * point[2];
+	float distance = p->distance - dot;
+	if (out != NULL) {
+		out[0] = n0 * distance + point[0];
+		out[1] = n1 * distance + point[1];
+		out[2] = n2 * distance + point[2];
+	}
+	return fabsf(distance);
 }
 
 // Address: 0x0014BD80
 // Status: matching
-__declspec(naked) void __cdecl MakePlane(float * out, float * vertexA, float * vertexB, float * vertexC) {
-__asm {
-	mov eax, dword ptr [esp+8]
-	mov edx, dword ptr [esp+0xc]
-	mov ecx, dword ptr [esp+0x10]
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	movss xmm4, dword ptr [ecx]
-	movss xmm5, dword ptr [ecx+4]
-	movss xmm6, dword ptr [ecx+8]
-	subss xmm4, xmm0
-	subss xmm5, xmm1
-	subss xmm6, xmm2
-	subss xmm0, dword ptr [eax]
-	subss xmm1, dword ptr [eax+4]
-	subss xmm2, dword ptr [eax+8]
-	mov edx, dword ptr [esp+4]
-	push ebx
-	mov ebx, dword ptr [eax+4]
-	mov ecx, dword ptr [eax+8]
-	mov eax, dword ptr [eax]
-	mov dword ptr [edx+4], ebx
-	mov dword ptr [edx+8], ecx
-	mov dword ptr [edx], eax
-	pop ebx
-	movss xmm7, xmm1
-	mulss xmm1, xmm6
-	mulss xmm6, xmm0
-	mulss xmm0, xmm5
-	mulss xmm5, xmm2
-	mulss xmm2, xmm4
-	mulss xmm4, xmm7
-	subss xmm1, xmm5
-	subss xmm2, xmm6
-	subss xmm0, xmm4
-	movss xmm4, xmm1
-	movss xmm5, xmm2
-	movss xmm6, xmm0
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	rsqrtss xmm0, xmm0
-	mulss xmm4, xmm0
-	mulss xmm5, xmm0
-	mulss xmm6, xmm0
-	movss xmm0, dword ptr [edx]
-	movss xmm1, dword ptr [edx+4]
-	movss xmm2, dword ptr [edx+8]
-	movss dword ptr [edx+0x10], xmm4
-	movss dword ptr [edx+0x14], xmm5
-	movss dword ptr [edx+0x18], xmm6
-	mulss xmm0, xmm4
-	mulss xmm1, xmm5
-	mulss xmm2, xmm6
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	movss dword ptr [edx+0xc], xmm0
-	ret
-	ALIGN 16
-}
+void __cdecl MakePlane(float *out, float *vertexA, float *vertexB, float *vertexC) {
+	CollisionPlane * plane = (CollisionPlane *)out;
+	float b0 = vertexB[0], b1 = vertexB[1], b2 = vertexB[2];
+	float v0 = vertexC[0] - b0, v1 = vertexC[1] - b1, v2 = vertexC[2] - b2;   // B to C
+	float u0 = b0 - vertexA[0], u1 = b1 - vertexA[1], u2 = b2 - vertexA[2];   // A to B
+	float a0 = vertexA[0], a1 = vertexA[1], a2 = vertexA[2];
+	plane->point.x = a0;
+	plane->point.y = a1;
+	plane->point.z = a2;
+	float nx = u1 * v2 - v1 * u2;
+	float ny = u2 * v0 - v2 * u0;
+	float nz = u0 * v1 - v0 * u1;
+	float r = ReciprocalSqrt((nz * nz + nx * nx) + ny * ny);
+	nx = nx * r;
+	ny = ny * r;
+	nz = nz * r;
+	plane->normal.x = nx;
+	plane->normal.y = ny;
+	plane->normal.z = nz;
+	plane->distance = (a0 * nx + a1 * ny) + a2 * nz;
 }
 
 // Address: 0x0014BE70
 // Status: matching
-__declspec(naked) void __cdecl MakeTriangle(float * plane, float * cornerA, float * cornerB, float * cornerC) {
-__asm {
-	mov edx, dword ptr [esp+4]
-	mov eax, dword ptr [esp+0xc]
-	mov ecx, dword ptr [esp+0x10]
-	mov dword ptr [edx+0x20], eax
-	mov dword ptr [edx+0x24], ecx
-	jmp MakePlane
-	ALIGN 16
-}
+void __cdecl MakeTriangle(float *plane, float *cornerA, float *cornerB, float *cornerC) {
+	TrianglePlane * t = (TrianglePlane *)plane;
+	t->cornerB = cornerB;
+	t->cornerC = cornerC;
+	MakePlane(plane, cornerA, cornerB, cornerC);
 }
 
 // Address: 0x0014BE90
 // Status: matching
-__declspec(naked) float __cdecl DistanceBetweenLines(float * outPointA, float * outPointB, float * lineA, float * lineB) {
-__asm {
-	mov eax, dword ptr [esp+0xc]
-	mov ecx, dword ptr [esp+0x10]
-	movss xmm0, dword ptr [eax+0x10]
-	movss xmm1, dword ptr [eax+0x14]
-	movss xmm2, dword ptr [eax+0x18]
-	movss xmm3, dword ptr [g_oneData]
-	movss xmm4, dword ptr [g_absMaskData2_MAYBE]
-	mulss xmm0, dword ptr [ecx+0x10]
-	mulss xmm1, dword ptr [ecx+0x14]
-	mulss xmm2, dword ptr [ecx+0x18]
-	subss xmm3, dword ptr [g_toleranceData]
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	movss xmm7, xmm0
-	andps xmm0, xmm4
-	comiss xmm0, xmm3
-	ja L_14C030
-	movss xmm0, dword ptr [ecx]
-	movss xmm1, dword ptr [ecx+4]
-	movss xmm2, dword ptr [ecx+8]
-	subss xmm0, dword ptr [eax]
-	subss xmm1, dword ptr [eax+4]
-	subss xmm2, dword ptr [eax+8]
-	movss xmm3, dword ptr [eax+0x10]
-	movss xmm4, dword ptr [eax+0x14]
-	movss xmm5, dword ptr [eax+0x18]
-	mulss xmm3, xmm0
-	mulss xmm4, xmm1
-	mulss xmm5, xmm2
-	addss xmm3, xmm4
-	addss xmm3, xmm5
-	movss xmm4, dword ptr [ecx+0x10]
-	movss xmm5, dword ptr [ecx+0x14]
-	movss xmm6, dword ptr [ecx+0x18]
-	mulss xmm4, xmm0
-	mulss xmm5, xmm1
-	mulss xmm6, xmm2
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	movss xmm0, xmm7
-	movss xmm2, xmm7
-	movss xmm1, dword ptr [g_oneData]
-	mulss xmm0, xmm4
-	mulss xmm2, xmm2
-	subss xmm3, xmm0
-	subss xmm1, xmm2
-	divss xmm3, xmm1
-	mulss xmm7, xmm3
-	subss xmm7, xmm4
-	movss xmm0, dword ptr [eax+0x10]
-	movss xmm1, dword ptr [eax+0x14]
-	movss xmm2, dword ptr [eax+0x18]
-	mulss xmm0, xmm3
-	mulss xmm1, xmm3
-	mulss xmm2, xmm3
-	addss xmm0, dword ptr [eax]
-	addss xmm1, dword ptr [eax+4]
-	addss xmm2, dword ptr [eax+8]
-	movss xmm3, dword ptr [ecx+0x10]
-	movss xmm4, dword ptr [ecx+0x14]
-	movss xmm5, dword ptr [ecx+0x18]
-	mulss xmm3, xmm7
-	mulss xmm4, xmm7
-	mulss xmm5, xmm7
-	addss xmm3, dword ptr [ecx]
-	addss xmm4, dword ptr [ecx+4]
-	addss xmm5, dword ptr [ecx+8]
-	mov eax, dword ptr [esp+4]
-	mov ecx, dword ptr [esp+8]
-	test eax, eax
-	je L_14BFE0
-	movss dword ptr [eax], xmm0
-	movss dword ptr [eax+4], xmm1
-	movss dword ptr [eax+8], xmm2
-L_14BFE0:
-	test ecx, ecx
-	je L_14BFF2
-	movss dword ptr [ecx], xmm3
-	movss dword ptr [ecx+4], xmm4
-	movss dword ptr [ecx+8], xmm5
-L_14BFF2:
-	subss xmm3, xmm0
-	subss xmm4, xmm1
-	subss xmm5, xmm2
-	mulss xmm3, xmm3
-	mulss xmm4, xmm4
-	mulss xmm5, xmm5
-	addss xmm3, xmm4
-	addss xmm3, xmm5
-	sqrtss xmm3, xmm3
-	movss dword ptr [g_scratchFloat], xmm3
-	fld dword ptr [g_scratchFloat]
-	ret
-	ALIGN 16
-L_14C030:
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax+4]
-	movss xmm2, dword ptr [eax+8]
-	movss xmm3, xmm0
-	movss xmm4, xmm1
-	movss xmm5, xmm2
-	subss xmm3, dword ptr [ecx]
-	subss xmm4, dword ptr [ecx+4]
-	subss xmm5, dword ptr [ecx+8]
-	mulss xmm3, dword ptr [ecx+0x10]
-	mulss xmm4, dword ptr [ecx+0x14]
-	mulss xmm5, dword ptr [ecx+0x18]
-	addss xmm3, xmm4
-	addss xmm3, xmm5
-	movss xmm4, dword ptr [ecx+0x10]
-	movss xmm5, dword ptr [ecx+0x14]
-	movss xmm6, dword ptr [ecx+0x18]
-	mulss xmm4, xmm3
-	mulss xmm5, xmm3
-	mulss xmm6, xmm3
-	addss xmm4, dword ptr [ecx]
-	addss xmm5, dword ptr [ecx+4]
-	addss xmm6, dword ptr [ecx+8]
-	mov eax, dword ptr [esp+4]
-	mov ecx, dword ptr [esp+8]
-	test eax, eax
-	je L_14C0B2
-	movss dword ptr [eax], xmm0
-	movss dword ptr [eax+4], xmm1
-	movss dword ptr [eax+8], xmm2
-L_14C0B2:
-	test ecx, ecx
-	je L_14C0C4
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-L_14C0C4:
-	subss xmm0, xmm4
-	subss xmm1, xmm5
-	subss xmm2, xmm6
-	mulss xmm0, xmm0
-	mulss xmm1, xmm1
-	mulss xmm2, xmm2
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	sqrtss xmm0, xmm0
-	movss dword ptr [g_scratchFloat], xmm0
-	fld dword ptr [g_scratchFloat]
-	ret
-	ALIGN 16
-}
+float __cdecl DistanceBetweenLines(float *outPointA, float *outPointB, float *lineA, float *lineB) {
+	const PlaneLine * a = (const PlaneLine *)lineA;
+	const PlaneLine * b = (const PlaneLine *)lineB;
+	const float * da = &a->direction.x;
+	const float * db = &b->direction.x;
+	float cosine = (da[0] * db[0] + da[1] * db[1]) + da[2] * db[2];
+	float limit = g_oneData - g_toleranceData;
+	float pa[3], pb[3];
+	if (!(fabsf(cosine) > limit)) {
+		float w0 = b->point.x - a->point.x, w1 = b->point.y - a->point.y, w2 = b->point.z - a->point.z;
+		float wa = (da[0] * w0 + da[1] * w1) + da[2] * w2;
+		float wb = (db[0] * w0 + db[1] * w1) + db[2] * w2;
+		float s = (wa - cosine * wb) / (1.0f - cosine * cosine);
+		float t = cosine * s - wb;
+		pa[0] = da[0] * s + a->point.x;
+		pa[1] = da[1] * s + a->point.y;
+		pa[2] = da[2] * s + a->point.z;
+		pb[0] = db[0] * t + b->point.x;
+		pb[1] = db[1] * t + b->point.y;
+		pb[2] = db[2] * t + b->point.z;
+	} else {
+		pa[0] = a->point.x;
+		pa[1] = a->point.y;
+		pa[2] = a->point.z;
+		float w0 = pa[0] - b->point.x, w1 = pa[1] - b->point.y, w2 = pa[2] - b->point.z;
+		float t = (w0 * db[0] + w1 * db[1]) + w2 * db[2];
+		pb[0] = db[0] * t + b->point.x;
+		pb[1] = db[1] * t + b->point.y;
+		pb[2] = db[2] * t + b->point.z;
+	}
+	if (outPointA != NULL) {
+		outPointA[0] = pa[0];
+		outPointA[1] = pa[1];
+		outPointA[2] = pa[2];
+	}
+	if (outPointB != NULL) {
+		outPointB[0] = pb[0];
+		outPointB[1] = pb[1];
+		outPointB[2] = pb[2];
+	}
+	float x = pb[0] - pa[0], y = pb[1] - pa[1], z = pb[2] - pa[2];
+	return CpSqrt((x * x + y * y) + z * z);
 }
 
 // Address: 0x0014C100
 // Status: matching
-__declspec(naked) BOOL __fastcall IntersectLinePlane(float * out, float * line, float * plane) {
-__asm {
-	mov eax, dword ptr [esp+4]
-	movss xmm0, dword ptr [eax+0x10]
-	movss xmm1, dword ptr [eax+0x14]
-	movss xmm2, dword ptr [eax+0x18]
-	movss xmm4, xmm0
-	movss xmm5, xmm1
-	movss xmm6, xmm2
-	mulss xmm0, dword ptr [edx+0x10]
-	mulss xmm1, dword ptr [edx+0x14]
-	mulss xmm2, dword ptr [edx+0x18]
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	xorps xmm7, xmm7
-	comiss xmm0, xmm7
-	je L_14C1B0
-	rcpss xmm0, xmm0
-	mulss xmm4, dword ptr [edx]
-	mulss xmm5, dword ptr [edx+4]
-	mulss xmm6, dword ptr [edx+8]
-	movss xmm3, dword ptr [eax+0xc]
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	subss xmm3, xmm4
-	mulss xmm3, xmm0
-	movss xmm4, dword ptr [edx+0x10]
-	movss xmm5, dword ptr [edx+0x14]
-	movss xmm6, dword ptr [edx+0x18]
-	mulss xmm4, xmm3
-	mulss xmm5, xmm3
-	mulss xmm6, xmm3
-	addss xmm4, dword ptr [edx]
-	addss xmm5, dword ptr [edx+4]
-	addss xmm6, dword ptr [edx+8]
-	movss dword ptr [ecx], xmm4
-	movss dword ptr [ecx+4], xmm5
-	movss dword ptr [ecx+8], xmm6
-	mov eax, 1
-	ret 4
-	ALIGN 16
-L_14C1B0:
-	xor eax, eax
-	ret 4
-	ALIGN 16
-}
+BOOL __fastcall IntersectLinePlane(float *out, float *line, float *plane) {
+	const CollisionPlane * p = (const CollisionPlane *)plane;
+	const PlaneLine * l = (const PlaneLine *)line;
+	float n0 = p->normal.x, n1 = p->normal.y, n2 = p->normal.z;
+	float denominator = (n0 * l->direction.x + n1 * l->direction.y) + n2 * l->direction.z;
+	if (!(denominator < 0.0f || denominator > 0.0f)) {
+		return FALSE;
+	}
+	float reciprocal = Reciprocal(denominator);
+	float t = (p->distance - ((n0 * l->point.x + n1 * l->point.y) + n2 * l->point.z)) * reciprocal;
+	out[0] = l->direction.x * t + l->point.x;
+	out[1] = l->direction.y * t + l->point.y;
+	out[2] = l->direction.z * t + l->point.z;
+	return TRUE;
 }
 
 // Address: 0x0014C1C0
 // Status: matching
-__declspec(naked) void __cdecl MakeLine(float * out, float * start, float * end) {
-__asm {
-	mov eax, dword ptr [esp+8]
-	mov ecx, dword ptr [esp+0xc]
-	mov edx, dword ptr [esp+4]
-	movss xmm0, dword ptr [eax]
-	movss xmm1, dword ptr [eax+4]
-	movss xmm2, dword ptr [eax+8]
-	movss xmm4, dword ptr [ecx]
-	movss xmm5, dword ptr [ecx+4]
-	movss xmm6, dword ptr [ecx+8]
-	movss dword ptr [edx], xmm0
-	movss dword ptr [edx+4], xmm1
-	movss dword ptr [edx+8], xmm2
-	subss xmm4, xmm0
-	subss xmm5, xmm1
-	subss xmm6, xmm2
-	movss xmm0, xmm4
-	movss xmm1, xmm5
-	movss xmm2, xmm6
-	mulss xmm4, xmm4
-	mulss xmm5, xmm5
-	mulss xmm6, xmm6
-	addss xmm4, xmm5
-	addss xmm4, xmm6
-	rsqrtss xmm4, xmm4
-	mulss xmm0, xmm4
-	mulss xmm1, xmm4
-	mulss xmm2, xmm4
-	movss dword ptr [edx+0x10], xmm0
-	movss dword ptr [edx+0x14], xmm1
-	movss dword ptr [edx+0x18], xmm2
-	ret
-	ALIGN 16
-}
+void __cdecl MakeLine(float *out, float *start, float *end) {
+	PlaneLine * l = (PlaneLine *)out;
+	float s0 = start[0], s1 = start[1], s2 = start[2];
+	float e0 = end[0], e1 = end[1], e2 = end[2];
+	l->point.x = s0;
+	l->point.y = s1;
+	l->point.z = s2;
+	float d0 = e0 - s0, d1 = e1 - s1, d2 = e2 - s2;
+	float r = ReciprocalSqrt((d0 * d0 + d1 * d1) + d2 * d2);
+	l->direction.x = d0 * r;
+	l->direction.y = d1 * r;
+	l->direction.z = d2 * r;
 }
 
 // Address: 0x0014C250
 // Status: matching
-__declspec(naked) BOOL __fastcall AreParallel(float * a, float * b) {
-__asm {
-	movss xmm0, dword ptr [ecx+0x10]
-	movss xmm1, dword ptr [ecx+0x14]
-	movss xmm2, dword ptr [ecx+0x18]
-	movss xmm3, dword ptr [g_one]
-	movss xmm4, dword ptr [g_absMask]
-	mulss xmm0, dword ptr [edx+0x10]
-	mulss xmm1, dword ptr [edx+0x14]
-	mulss xmm2, dword ptr [edx+0x18]
-	subss xmm3, dword ptr [g_tolerance]
-	addss xmm0, xmm1
-	addss xmm0, xmm2
-	andps xmm0, xmm4
-	comiss xmm0, xmm3
-	jb L_14C29C
-	mov eax, 1
-	ret
-L_14C29C:
-	xor eax, eax
-	ret
-	ALIGN 16
-}
+BOOL __fastcall AreParallel(float *a, float *b) {
+	const float * da = &((const PlaneLine *)a)->direction.x;
+	const float * db = &((const PlaneLine *)b)->direction.x;
+	float cosine = (da[0] * db[0] + da[1] * db[1]) + da[2] * db[2];
+	return fabsf(cosine) >= g_one - g_tolerance;
 }
 
 
