@@ -39,6 +39,7 @@ struct Batch {
 	bool program;            // by a vertex program
 };
 void DrawBatch(const Batch & batch);
+extern const bool g_packVertices;   // whether meshes are kept packed (pack.cpp)
 
 extern D3DTexture * g_bound[4];
 extern UINT g_draws, g_drawn;    // since the last frame, vertices the second

@@ -15,7 +15,7 @@ import subprocess
 KINDS = [
     ('screen, depth and render targets', ('CreateOrResetDevice', 'CreateDepthSurface', 'CreateDepthBufferKey')),
     ('textures', ('CTextureSlots::', 'CMGameGL::LoadTexture')),
-    ('meshes', ('MCreateVertexBuffer', 'MCreateIndexBuffer', 'MakeMeshBuffer')),
+    ('meshes', ('MCreateVertexBuffer', 'MCreateIndexBuffer', 'MakeMeshBuffer', 'CBufferBase::Pack')),
     ('sounds', ('CSoundBuffer::',)),
     ('music streams', ('ADXStream', 'mwSnd', 'ADX')),
     ('files kept as they were read', ('BeginReadFromPath',)),

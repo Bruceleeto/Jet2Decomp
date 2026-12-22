@@ -38,6 +38,9 @@ void RenderDraw(D3DPRIMITIVETYPE, UINT, const void *, UINT, const WORD *) {}
 void RenderSetStream(UINT, const void *, UINT) {}
 void RenderDrawStream(D3DPRIMITIVETYPE, UINT, const WORD *) {}
 void RendererPad(XINPUT_GAMEPAD *) {}
+UINT RenderPackedSize(const void *, UINT, DWORD) { return 0; }
+void RenderPack(const void *, UINT, DWORD, void *) {}
+UINT RenderUnpack(const void *, UINT, UINT, void *) { return 0; }
 D3DTexture * RenderConverted(const TextureDesc *) { return NULL; }
 
 const char * const g_discFolder = "game", * const g_cacheFolder = "cache";

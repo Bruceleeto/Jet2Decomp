@@ -56,11 +56,17 @@ DWORD RenderCreatePixelProgram(const D3DPIXELSHADERDEF * definition);
 void RenderDeletePixelProgram(DWORD program);
 void RenderSetPixelConstants(DWORD first, const void * data, UINT count);
 
+// Smaller vertices for a mesh that is only drawn (platform/draw/pack.cpp). The size of a vertex format's packed, 0 to keep
+// them as they are; those written to memory of that size; and back again, which returns a vertex's bytes (NULL: does only that)
+UINT RenderPackedSize(const void * vertices, UINT count, DWORD format);
+void RenderPack(const void * vertices, UINT count, DWORD format, void * out);
+UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices);
+
 // ---- drawing ----
 
 // count vertices, or as many indices (NULL: the vertices in order)
 void RenderDraw(D3DPRIMITIVETYPE type, UINT count, const void * vertices, UINT stride, const WORD * indices);
-void RenderSetStream(UINT stream, const void * vertices, UINT stride);
+void RenderSetStream(UINT stream, const void * vertices, UINT stride);   // stride 0: packed ones
 void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices);
 
 #endif

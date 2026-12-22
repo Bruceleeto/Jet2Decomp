@@ -242,6 +242,15 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	for (const Pass & p : passes)
 		if (p.stage >= 0) stages |= 1 << p.stage;
 	if (shaded.size() < used) shaded.resize(used);
+	static std::vector<BYTE> whole;
+	VertexStream unpacked = streams[0];
+	if (!unpacked.stride) {
+		unpacked.stride = RenderUnpack(streams[0].data, 0, 0, NULL);
+		if (whole.size() < used * unpacked.stride) whole.resize(used * unpacked.stride);
+		RenderUnpack(streams[0].data, low, used, whole.data());
+		unpacked.data = whole.data() - low * unpacked.stride;
+		streams = &unpacked;             // only meshes of one stream are packed
+	}
 	ShadeVertices(program, &s_formatLayout, transformed, streams, low, used, stages, shaded.data());
 	if (sprites) {
 		// a square about each point, with the texture of the last stage

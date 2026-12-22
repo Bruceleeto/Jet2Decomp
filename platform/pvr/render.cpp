@@ -296,7 +296,7 @@ bool Solid(const Batch & batch, const Pass & p) {
 	return true;
 }
 
-// shades: a row of a second texture that is only a shade for each angle to the light, taken at the vertices
+// shades: a second texture of which one row is used, and is only a shade for each angle to the light, taken at the vertices
 void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * shades, int shadeStage) {
 	static std::vector<Point> points;
 	static std::vector<int> outside;
@@ -384,12 +384,18 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 		if (texture && p.alpha == SOURCE_TEXTURE) to.colour[3] = 1;
 		if (!holes && list != BLENDED) to.colour[3] = 1;
 		if (shades) {
-			float u = v.uv[shadeStage][0];
-			float at = std::min(std::max((u - floorf(u)) * 256 - 0.5f, 0.0f), 255.0f);
-			int low = std::min((int)at, 254);
+			// filtered as a texture is: a row's edge is half of the next one, or of the last
+			float x = v.uv[shadeStage][0] * 256 - 0.5f, y = v.uv[shadeStage][1] * 256 - 0.5f;
+			int left = (int)floorf(x), top = (int)floorf(y);
+			x -= left, y -= top;
+			const DWORD * t = g_stageStates[shadeStage];
+			auto place = [](int at, DWORD address) { return address >= D3DTADDRESS_CLAMP ? std::min(std::max(at, 0), 255) : at & 255; };
+			int columns[2] = { place(left, t[D3DTSS_ADDRESSU]), place(left + 1, t[D3DTSS_ADDRESSU]) };
+			const DWORD * rows[2] = { shades + place(top, t[D3DTSS_ADDRESSV]) * 256, shades + place(top + 1, t[D3DTSS_ADDRESSV]) * 256 };
 			for (int k = 0, shift = 16; k < 3; k++, shift -= 8) {
-				int a = shades[low] >> shift & 255, b = shades[low + 1] >> shift & 255;
-				to.colour[k] *= (a + (b - a) * (at - low)) / 255;
+				auto texel = [&](int row, int column) { return (float)(rows[row][columns[column]] >> shift & 255); };
+				float upper = texel(0, 0) + (texel(0, 1) - texel(0, 0)) * x, lower = texel(1, 0) + (texel(1, 1) - texel(1, 0)) * x;
+				to.colour[k] *= (upper + (lower - upper) * y) / 255;
 			}
 		}
 		for (int k = 0; k < 3; k++) {
@@ -482,11 +488,11 @@ void PvrTimes() {
 	s_mostBytes = s_dropped = 0;
 }
 
-// The row of a texture of 256 that all of a batch lies on, or -1
-int Row(const Batch & batch, int stage) {
+// Whether all of a batch lies on one row of a texture of 256
+bool OneRow(const Batch & batch, int stage) {
 	float v = batch.vertices[0].uv[stage][1];
-	for (UINT i = 1; i < batch.used; i++) if (fabsf(batch.vertices[i].uv[stage][1] - v) > 1 / 512.0f) return -1;
-	return std::min(std::max((int)(v * 256), 0), 255);
+	for (UINT i = 1; i < batch.used; i++) if (fabsf(batch.vertices[i].uv[stage][1] - v) > 1 / 512.0f) return false;
+	return true;
 }
 
 }  // namespace
@@ -506,9 +512,7 @@ void DrawBatch(const Batch & batch) {
 		int stage = 0;
 		if (!n && batch.passCount == 2 && batch.passes[1].blend == BLEND_MULTIPLY && !batch.program && batch.passes[1].stage >= 0) {
 			stage = batch.passes[1].stage;
-			int row = Row(batch, stage);
-			if (row >= 0) shades = PvrShades(g_bound[stage]);
-			if (shades) shades += row * 256;
+			if (OneRow(batch, stage)) shades = PvrShades(g_bound[stage]);
 		}
 		DrawPass(batch, p, n && p.blend != BLEND_DRAW, shades, stage);
 		if (shades) break;
@@ -601,4 +605,5 @@ void RenderSetTarget(D3DTexture * texture) {
 }
 void RenderSetViewport(const D3DVIEWPORT8 * viewport) { s_viewport = *viewport; }
 
+const bool g_packVertices = true;
 const char * const g_discFolder = "pc", * const g_cacheFolder = "pc";

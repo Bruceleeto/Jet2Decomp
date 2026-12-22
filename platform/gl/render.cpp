@@ -462,4 +462,5 @@ void RenderTextureFreed(D3DTexture * texture) {
 }
 D3DTexture * RenderConverted(const TextureDesc *) { return NULL; }
 
+const bool g_packVertices = false;
 const char * const g_discFolder = "game", * const g_cacheFolder = "cache";

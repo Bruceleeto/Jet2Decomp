@@ -203,7 +203,7 @@ MGLCaps * __stdcall CMGameGL::getCapabilities(DWORD unused) {
 // Address: 0x00155B20
 // Status: matching
 HRESULT __stdcall CBufferBase::SetStreamSource(UINT stream) {
-	RenderSetStream(stream, (void *)this->vertexBuffer->Data, this->vertexSize);
+	RenderSetStream(stream, (void *)this->vertexBuffer->Data, this->packed ? 0 : this->vertexSize);
 	return 0;
 }
 
@@ -339,8 +339,30 @@ HRESULT __stdcall CBufferBase::DrawPointList(UINT points) {
 // Status: matching
 // Locks the whole vertex buffer.
 HRESULT __stdcall CBufferBase::LockVertices(BYTE * * data, DWORD flags) {
+	if (this->packed) this->Unpack();
 	D3DVertexBuffer_Lock(this->vertexBuffer, 0, 0, data, flags);
 	return 0;
+}
+
+void CBufferBase::Pack() {
+	if (this->packed || this->vertexBuffer == NULL) return;
+	const void * vertices = (const void *)this->vertexBuffer->Data;
+	UINT size = RenderPackedSize(vertices, this->vertexCount, this->vertexFormat);
+	D3DVertexBuffer * smaller;
+	if (size == 0 || D3DDevice_CreateVertexBuffer(size, 0, 0, D3DPOOL_DEFAULT, &smaller) < 0) return;
+	RenderPack(vertices, this->vertexCount, this->vertexFormat, (void *)smaller->Data);
+	D3DResource_Release((D3DResource *)this->vertexBuffer);
+	this->vertexBuffer = smaller;
+	this->packed = true;
+}
+
+void CBufferBase::Unpack() {
+	D3DVertexBuffer * whole;
+	if (D3DDevice_CreateVertexBuffer(this->vertexSize * this->vertexCount, 0, 0, D3DPOOL_DEFAULT, &whole) < 0) return;
+	RenderUnpack((const void *)this->vertexBuffer->Data, 0, this->vertexCount, (void *)whole->Data);
+	D3DResource_Release((D3DResource *)this->vertexBuffer);
+	this->vertexBuffer = whole;
+	this->packed = false;
 }
 
 // Address: 0x00155E50

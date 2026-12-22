@@ -11,7 +11,7 @@
 # SOUND=null builds build/jsrf-silent, which draws but plays nothing: the Dreamcast starts from this one too
 # RENDERER=pvr builds build/jsrf-pvr, which draws through KallistiOS's PVR API on a software PVR (external/gpu_pvr) and
 # reads only the files that tools/convert.py put in pc/
-# HEAP=1 with RENDERER=null builds build/heap/jsrf-null, whose memory is an arena the size of the Dreamcast's
+# HEAP=1 builds build/heap/jsrf-null or jsrf-pvr (by RENDERER), whose memory is an arena the size of the Dreamcast's
 # (platform/heap/heap.cpp); tools/heap.py says what is in it
 
 .DEFAULT_GOAL := all
