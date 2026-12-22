@@ -10,7 +10,7 @@ The file manager's kinds of file and the calls that queue, load, fetch and free 
 
 // Identifiers for different kinds of files, used by file manager class to
 // implement filetype-generic methods
-enum eFILETYPE {
+enum eFILETYPE : int {
 	eFILETYPE_MISSIONBIN,
 	eFILETYPE_CURRENT_PLAYER,
 	eFILETYPE_PLAYER,

@@ -7,7 +7,7 @@ The text language (g_Language) and the video mode chosen with it.
 
 #include <xtl.h>
 
-enum eLANGUAGE {
+enum eLANGUAGE : int {
 	eLANGUAGE_JA = 0,
 	eLANGUAGE_EN = 1,
 	eLANGUAGE_FR = 2,

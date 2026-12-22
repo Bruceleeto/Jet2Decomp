@@ -11,7 +11,7 @@ struct BallParams;
 
 struct CBall : CActBase {
 	// Values of state: the index into the four tables of state functions
-	enum {
+	enum : int {
 		STATE_REST,        // lies where it is, nothing moves it
 		STATE_HOMING,      // thrown at a team mate (receiver) and turning towards the player in flight
 		STATE_LAUNCH,
@@ -19,7 +19,7 @@ struct CBall : CActBase {
 		STATE_HIGH_LAUNCH
 	};
 	// Bits of flags
-	enum {
+	enum : int {
 		FLAG_VISIBLE       = 0x01, // drawn; the movement queries run
 		FLAG_NO_HEADING    = 0x02, // the throw gave no horizontal direction
 		FLAG_HOMING        = 0x04, // follows the receiver (FollowPlayer); the carried-ball object is told when it ends

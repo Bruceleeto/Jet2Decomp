@@ -9,7 +9,7 @@ luminance through the instance g_graphicsCOMChild. */
 
 // The gamma ramp object: vtable 0x001E1270, 0x60C bytes. The virtual methods are declared in
 // slot order (the compiler emits the vtable).
-enum Channel {
+enum Channel : int {
 	CHANNEL_R   = 1,
 	CHANNEL_G   = 2,
 	CHANNEL_B   = 3,

@@ -34,7 +34,7 @@ void __cdecl MakeComponent(CFlock * object, MissionRecord * record);
 // The states of the component, the index into g_trailStates. A and B are the two
 // sides that ReactToBodyHit knocks the component over to (the sign of the cross
 // product of the hit direction); WAIT_KNOCKED_DOWN_A and WAIT_THROWN share a function.
-enum {
+enum : int {
 	STATE_0, STATE_ADVANCE_STAGE, STATE_WAIT_FOR_TURN, STATE_START_TRAIL, STATE_EXTEND_TRAIL, STATE_5,
 	STATE_RETRACT_TRAIL, STATE_RETURN_TO_WALK, STATE_WALK_TRAIL, STATE_FALL, STATE_WAIT_FOR_MOTION_END,
 	STATE_TOGGLE_ANIMATION, STATE_WAIT_FOR_FACING, STATE_START_TRAIL_AT_PLAYER, STATE_EXTEND_TRAIL_TO_PLAYER,
@@ -45,7 +45,7 @@ enum {
 
 // The animation states (the field at 0xF30), the index into g_motionStates,
 // named by the state that sets them.
-enum {
+enum : int {
 	MOTION_WALK, MOTION_RESTART_WALK, MOTION_BEFORE_TRAIL, MOTION_EXTEND_TRAIL, MOTION_ON_TRAIL,
 	MOTION_TRAIL_END, MOTION_FALL, MOTION_CHOSEN_ONCE, MOTION_CHOSEN_LOOP, MOTION_BEFORE_TRAIL_AT_PLAYER,
 	MOTION_EXTEND_TRAIL_TO_PLAYER, MOTION_HOLD_TRAIL, MOTION_RETRACT_TRAIL, MOTION_RETRACTED, MOTION_RECOVER_B,

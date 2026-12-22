@@ -165,7 +165,7 @@ void * Blanks(void *) {
 	for (;;) {
 		next = std::max(next + 1 / REFRESH, PlatformSeconds() - 0.1);   // late ones are made up for, up to a point
 		double left = next - PlatformSeconds();
-		if (left > 0) usleep((useconds_t)(left * 1e6));
+		if (left > 0) usleep((useconds_t)(left * 1e6 / PlatformSpeed()));
 		pthread_mutex_lock(&s_blankLock);
 		D3DVBLANKDATA data = { ++s_blanks, s_swaps, 0 };
 		pthread_cond_broadcast(&s_blank);

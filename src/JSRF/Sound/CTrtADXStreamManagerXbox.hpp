@@ -10,7 +10,7 @@ struct ADX_TALK;
 typedef ADX_TALK * ADXT;
 
 // Kinds of ADX stream of CTrtADXStreamManagerXbox
-enum AdxType {
+enum AdxType : int {
 	ADXTYPE_MUSIC      = 1,
 	ADXTYPE_VOICELINE1 = 2,
 	ADXTYPE_EFFECT     = 3,

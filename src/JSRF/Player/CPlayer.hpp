@@ -166,7 +166,7 @@ struct CPlayerInput : CActBase {
 // Enums of CPlayer. The CPlayer
 // members that hold them are declared UINT or int: the code compares
 // movementState unsigned.
-enum MovementState {
+enum MovementState : int {
 	MOVESTATE_UNDEF     = 0,
 	MOVESTATE_SKATE     = 1,
 	MOVESTATE_AIR       = 2,
@@ -192,7 +192,7 @@ enum MovementState {
 	MOVESTATE_EVENT     = 27
 };
 
-enum CameraMode {
+enum CameraMode : int {
 	CAMMODE_VICTORY            = 1,
 	CAMMODE_GAMEOVER           = 2,
 	CAMMODE_DEFAULT            = 3,
@@ -209,7 +209,7 @@ enum CameraMode {
 	CAMMODE_TRANSPARENT        = 16
 };
 
-enum ItemId {
+enum ItemId : int {
 	ITEM_NONE         = -1,
 	ITEM_BOOSTDASH    = 0,
 	ITEM_CROSSHAIR    = 1,

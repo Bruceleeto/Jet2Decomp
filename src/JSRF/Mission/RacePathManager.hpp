@@ -195,7 +195,7 @@ struct SGraphicsSetting {
 	float       value;
 	unsigned    index;
 };
-enum eGRAPHICSSETTINGTYPE {
+enum eGRAPHICSSETTINGTYPE : int {
 	eGRAPHICSSETTINGTYPE_WARP,
 	eGRAPHICSSETTINGTYPE_WARP_X,
 	eGRAPHICSSETTINGTYPE_WARP_Y,

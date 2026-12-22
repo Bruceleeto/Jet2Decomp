@@ -7,7 +7,7 @@ The resources a mission loads and frees (g_ResourceManager, CMission).
 
 #include <xtl.h>
 
-enum eRESTYPE {
+enum eRESTYPE : int {
 	eRESTYPE_CURRENTPLAYER      = 0x1,
 	eRESTYPE_CHARACTER          = 0x2,
 	eRESTYPE_ENEMY_MAYBE        = 0x5,

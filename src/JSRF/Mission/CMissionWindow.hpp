@@ -16,7 +16,7 @@ of the units at 0x000FBFD0-0x0010D820).
 #include "../Effect/EffectModel.hpp"   // Progress, Progress, FileGet
 
 // The kind of a clear screen; the window shows one of them
-enum eCLEARTYPE {
+enum eCLEARTYPE : int {
 	eCLEARTYPE_CLEARED             = 0,
 	eCLEARTYPE_GRAFFITICLEARED     = 1,
 	eCLEARTYPE_CLEAREDWITHTIME     = 2,

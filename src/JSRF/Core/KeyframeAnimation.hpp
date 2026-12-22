@@ -13,7 +13,7 @@ camera path.
 #include "../../MUSASHI/MMatrix.hpp"
 
 // Channels of an BoneKeys record
-enum eANIMCHANNEL {
+enum eANIMCHANNEL : int {
 	eANIMCHANNEL_TRANSLATION = 0x01,
 	eANIMCHANNEL_SCALE       = 0x04,
 	eANIMCHANNEL_ROTATION    = 0x10,

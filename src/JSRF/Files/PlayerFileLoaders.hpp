@@ -14,7 +14,7 @@ FileManager (FileManager.hpp) declares the methods and members.
 
 // The blocks of the first and the fourth section of an animations file
 // The steps of the read of a player, in nextCurrentCharReadSwitch.
-enum eREADPLAYERPROGRESS {
+enum eREADPLAYERPROGRESS : int {
 	eREADPLAYERPROGRESS_CHECKSHAREDANIMS = 0,
 	eREADPLAYERPROGRESS_READSHAREDANIMS = 1,
 	eREADPLAYERPROGRESS_PARSESHAREDANIMS = 2,

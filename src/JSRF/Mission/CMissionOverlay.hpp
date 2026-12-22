@@ -4,7 +4,7 @@
 
 #include "../Event/Action.hpp"
 
-enum eOVERLAY2 {
+enum eOVERLAY2 : int {
 	eOVERLAY2_COUNTDOWN       = 0,
 	eOVERLAY2_CHARACTERSELECT = 1,
 	eOVERLAY2_ROBOYMENU       = 2

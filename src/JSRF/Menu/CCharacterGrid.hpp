@@ -20,7 +20,7 @@ struct MenuCell {
 };
 
 struct CCharacterGrid : CDrawBase {
-	enum {
+	enum : int {
 		STATE_START = 0,      // goes to STATE_WAIT_MENU
 		STATE_PICK = 2,       // the players move their cursors and pick cells
 		STATE_CONFIRM = 3,    // everyone picked: the confirm menu (choice)

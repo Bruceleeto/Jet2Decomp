@@ -65,7 +65,7 @@ BOOL ReleaseWavInfo(UINT id);
 BOOL SetSoundPosition3D(int handle, D3DVECTOR * position);
 
 // Sound files, by index into g_pczSoundEffectFilenames.
-enum eSFXFILE {
+enum eSFXFILE : int {
 	eSFXFILE_SYS = 8,
 	eSFXFILE_DJK = 9,
 	eSFXFILE_P_CMN = 10,

@@ -20,7 +20,7 @@ struct SCacheTable {
 	char * * paths;
 };
 
-enum eCACHESTATE {
+enum eCACHESTATE : int {
 	eCACHESTATE_UNKNOWN         = 0,
 	eCACHESTATE_QUEUEFILE       = 2,
 	eCACHESTATE_PREPFILEMANAGER = 6,

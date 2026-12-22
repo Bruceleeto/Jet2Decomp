@@ -10,7 +10,7 @@ Save data and closely-related runtime data.
 
 // Data structure actually saved to disk
 // Numeric IDs of playable characters, used in a few places (e.g. SaveData)
-enum ePLAYERCHARID {
+enum ePLAYERCHARID : int {
     ePLAYERCHARID_BEAT,
     ePLAYERCHARID_CORN,
     ePLAYERCHARID_GUM,
@@ -96,7 +96,7 @@ struct sdData {
 };
 
 // Numeric IDs for selecting different listss of state flags
-enum eFLAGLIST {
+enum eFLAGLIST : int {
 	eFLAGLIST_MISSION,
 	eFLAGLIST_CHAPTER,
 	eFLAGLIST_GLOBAL,
@@ -104,7 +104,7 @@ enum eFLAGLIST {
 };
 
 // Numeric IDs for tag sizes (should maybe put somewhere else?)
-enum eTAGTYPE {
+enum eTAGTYPE : int {
 	eTAGTYPE_SS,
 	eTAGTYPE_S,
 	eTAGTYPE_M,
@@ -114,7 +114,7 @@ enum eTAGTYPE {
 };
 
 // Numeric IDs for different test run categories
-enum eTESTRUN {
+enum eTESTRUN : int {
 	eTESTRUN_GRAFFITI,
 	eTESTRUN_TECH,
 	eTESTRUN_DASH,
@@ -136,7 +136,7 @@ struct STestRunScoreUnpacked {
 };
 
 // Numeric IDs for different timers
-enum eTIMER {
+enum eTIMER : int {
 	eTIMER_DEATHBALLPRACTICE,
 	eTIMER_CLUTCH,
 	eTIMER_UNUSED

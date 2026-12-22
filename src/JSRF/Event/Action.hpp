@@ -12,7 +12,7 @@ CActMan and CActBase classes that form the foundation of the JSRF game code.
 #define ACTID_CNT 7668
 #define GLOBAL_CNT 461
 
-enum eACTFLAG {
+enum eACTFLAG : int {
 	eACTFLAG_NONE                 = 0,
 	eACTFLAG_CAMERA               = 1 <<  0,
 	eACTFLAG_SKIPDRAWINGSOMETHING = 1 <<  1,
@@ -25,8 +25,8 @@ enum eACTFLAG {
 
 // Position in g_lpActMan->objects array
 // Different indices and ranges are dedicated to different kinds of objects.
-enum eACTID {
-	eACTID_NOTINDEXED                      = 0xFFFFFFFF, // Not stored in array
+enum eACTID : int {
+	eACTID_NOTINDEXED                      = (int)0xFFFFFFFF, // Not stored in array
 	eACTID_ACTSEQUENCE                     = 0x0000,
 
 	eACTID_STARTUP_MAYBE                   = 0x0001,
@@ -328,13 +328,13 @@ struct CPlayerBase : CActBase {
 
 // Top-level globally-accessible "god object" that runs the main loop and
 // provides global access to most other objects and many variables
-enum eDRAWMODE {
+enum eDRAWMODE : int {
 	eDRAWMODE_YES,
 	eDRAWMODE_WAITVBLANK,
 	eDRAWMODE_NO
 };
 
-enum eGLOBAL {
+enum eGLOBAL : int {
 	eGLOBAL_NEXTSEQUENCEMETHOD             =   0,
 
 	eGLOBAL_CHAPTER                        =   2,

@@ -16,7 +16,7 @@ are declared as far as this object uses them.
 #include "Progress.hpp"
 
 // Mission bin data
-enum CoordinateType {
+enum CoordinateType : int {
 	COORDTYPE_START     = 0,
 	COORDTYPE_DEST      = 1,
 	COORDTYPE_STARTDEST = 2
@@ -85,7 +85,7 @@ void showOverlay2(CmdArg * args);
 // Command opcodes (eCMD). The other opcodes are written as numbers. 95 is named SPAWNSTATIONARYCARS_MAYBE but is the
 // despawn of the pickups of 94 (96 and 97 spawn and despawn the stationary
 // cars), so the source uses the number.
-enum eCMD {
+enum eCMD : int {
 	CMD_LISTENOFFSCREENTIMER             = 0,
 	CMD_LISTENPLAYERPASSEDPLANE          = 1,
 	CMD_LISTENPLAYERTAGGED               = 2,

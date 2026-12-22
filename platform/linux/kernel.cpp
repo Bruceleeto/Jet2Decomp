@@ -30,7 +30,7 @@ static_assert(offsetof(struct stat64, st_size) == 44, "the system's structures a
 namespace {
 
 struct Object {
-	enum Kind { THREAD, EVENT, FILE_, FIND } kind;
+	enum Kind : int { THREAD, EVENT, FILE_, FIND } kind;
 	int references;
 	explicit Object(Kind k) : kind(k), references(1) {}
 	virtual ~Object() {}
@@ -108,8 +108,9 @@ void Release(Object * object) {
 timespec Deadline(DWORD milliseconds) {
 	timespec at;
 	clock_gettime(CLOCK_MONOTONIC, &at);
-	at.tv_sec += milliseconds / 1000;
-	at.tv_nsec += milliseconds % 1000 * 1000000;
+	uint64_t wait = (uint64_t)(milliseconds * 1e6 / PlatformSpeed());
+	at.tv_sec += wait / 1000000000;
+	at.tv_nsec += wait % 1000000000;
 	if (at.tv_nsec >= 1000000000) at.tv_nsec -= 1000000000, at.tv_sec++;
 	return at;
 }
@@ -251,7 +252,11 @@ void PlatformLog(const char * format, ...) {
 double PlatformSeconds() {
 	timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	return now.tv_sec + now.tv_nsec / 1e9;
+	return (now.tv_sec + now.tv_nsec / 1e9) * PlatformSpeed();
+}
+double PlatformSpeed() {
+	static const double speed = getenv("JSRF_SPEED") ? atof(getenv("JSRF_SPEED")) : 1;
+	return speed > 0 ? speed : 1;
 }
 
 extern "C" {
@@ -427,14 +432,10 @@ void WINAPI DeleteCriticalSection(CRITICAL_SECTION * section) {
 // ---- time ----
 
 DWORD WINAPI GetTickCount(void) {
-	timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	return (DWORD)((uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000);
+	return (DWORD)(uint64_t)(PlatformSeconds() * 1000);
 }
 BOOL WINAPI QueryPerformanceCounter(LARGE_INTEGER * count) {
-	timespec now;
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	count->QuadPart = (LONGLONG)now.tv_sec * 10000000 + now.tv_nsec / 100;
+	count->QuadPart = (LONGLONG)(PlatformSeconds() * 10000000);
 	return TRUE;
 }
 BOOL WINAPI QueryPerformanceFrequency(LARGE_INTEGER * frequency) {

@@ -38,7 +38,7 @@ expand them, and the object still holds each one for its callers elsewhere.
 // expression keeps the steps in stack temporaries and spills GS(x) first.
 #define GS(x) g_graphicsSettings.getGraphicsSetting((eGRAPHICSSETTINGTYPE)(x))
 #define GS_LERP(v, n, x, nv, xv) { v -= GS(n); v /= GS(x) - GS(n); v = v * (GS(xv) - GS(nv)) + GS(nv); }
-enum {
+enum : int {
 	GST_GIZA_CAMZ_ND     = 58,
 	GST_GIZA_CAMZ_XD     = 59,
 	GST_GIZA_CAMZ_NR     = 60,

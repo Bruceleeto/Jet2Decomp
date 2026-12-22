@@ -9,7 +9,7 @@ CActSequence class managing the top-level game logic.
 #include <xtl.h>
 
 // Numeric IDs for methods in CActSequence::fSequenceMethods
-enum eSEQUENCE {
+enum eSEQUENCE : int {
 	eSEQUENCE_Init,
 	eSEQUENCE_LoadSprNorm,
 	eSEQUENCE_WaitLoadSprNorm,
@@ -158,7 +158,7 @@ typedef void ActSequenceMethod();
 
 
 // Numeric IDs for possible selections in the title menu
-enum eTITLEMENUSELECTION {
+enum eTITLEMENUSELECTION : int {
 	eTITLEMENUSELECTION_NEWGAME,
 	eTITLEMENUSELECTION_LOADGAME,
 	eTITLEMENUSELECTION_VSMENU,
