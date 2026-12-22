@@ -7,6 +7,7 @@ FileManager's enemy free function and the event file readers.
 #include "../Event/ActSequence.hpp"
 #include "../Player/PlayerPartSettings.hpp"   // PlayerPart
 #include "../Core/CTextureSlots.hpp"
+#include "../../../platform/platform.h"
 
 void freeCurrentFile();
 void RelocateSection(FileSection * file);
@@ -1127,6 +1128,7 @@ BOOL FileManager::readEvent() {
 				FileSectionEntry * entry = (FileSectionEntry *)((BYTE *)this->eventBin + part->next);
 				part = entry;
 				entry += 2;
+				if (entry->size != 0) PlatformEventDialogue(entry + 1, entry->size);   // Port: European discs have a sixth language
 				if (entry->size != 0) parseEventDatDialogue_LTCG(info, (UINT *)(entry + 1), this->eventState.language);
 			}
 			part = (FileSectionEntry *)((BYTE *)this->eventBin + part->next);
