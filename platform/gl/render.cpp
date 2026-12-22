@@ -201,6 +201,7 @@ struct PixelProgram {
 	bool third, fourth;  // layers over the first texture, by their alpha and a weight
 	bool weightConstant; // the weight: a constant, or the alpha of the second vertex colour
 	int second;          // the second texture after them: 0 not there, 1 multiplies, 2 lies over it by its alpha
+	bool paint;          // graffiti: four textures, each by its alpha and a channel of the vertex colour
 };
 struct Handle { VertexProgram * vertex; PixelProgram * pixel; };
 std::vector<Handle> s_handles;
@@ -220,7 +221,7 @@ struct Colour {      // of a vertex: a constant, times one of its colours or not
 	float factor[3];
 };
 struct Alpha {
-	int vertex;
+	int vertex;      // as a colour's; 3, 4 and 5 are the diffuse colour's red, green and blue
 	float factor;
 };
 struct Pass {
@@ -240,6 +241,14 @@ Pass MakePass(int stage, int rgb, int alpha, int blend, Colour colour, Alpha opa
 
 void ProgramPasses(std::vector<Pass> & passes) {
 	const PixelProgram & p = *s_pixelProgram;
+	if (p.paint) {
+		// two marks beside each other of the layer behind, then of the one in front. The Xbox adds the two of a layer; laid
+		// one over the other they are the same but where they meet, and the game's weights go to 1.5 to fill that.
+		static const int channels[4] = { 1, 5, 4, 3 };
+		for (int stage = 0; stage < 4; stage++)
+			passes.push_back(MakePass(stage, SOURCE_TEXTURE, SOURCE_PRODUCT, BLEND_DRAW, WHITE, { channels[stage], 1 }));
+		return;
+	}
 	if (p.bump) {
 		if (p.bumpLit) passes.push_back(MakePass(1, SOURCE_PRODUCT, SOURCE_COLOUR, BLEND_DRAW, DIFFUSE, { 1, 1 }));
 		else passes.push_back(MakePass(1, SOURCE_TEXTURE, SOURCE_TEXTURE, BLEND_DRAW, WHITE, { 0, 1 }));
@@ -615,8 +624,8 @@ void Draw(GLenum mode, UINT count, const VertexStream * streams, const WORD * in
 				to.added[k] = sources[p.added.vertex][k] * p.added.factor[k];
 				if (shine && p.blend != BLEND_MULTIPLY && p.blend != BLEND_ADD) to.added[k] += v.specular[k];
 			}
-			float opacity = sources[p.opacity.vertex][3] * p.opacity.factor;
-			if (n && blended) opacity *= v.diffuse[3];
+			float opacity = (p.opacity.vertex < 3 ? sources[p.opacity.vertex][3] : v.diffuse[p.opacity.vertex - 3]) * p.opacity.factor;
+			if (p.blend != BLEND_DRAW && blended) opacity *= v.diffuse[3];
 			to.colour[3] = Byte(opacity);
 			to.fog = v.fog;
 			if (p.stage >= 0) {
@@ -625,7 +634,7 @@ void Draw(GLenum mode, UINT count, const VertexStream * streams, const WORD * in
 			}
 		}
 		Environment(p);
-		DrawState(p, n != 0);
+		DrawState(p, n && p.blend != BLEND_DRAW);   // graffiti's layers do not follow the first, which may be empty
 		if (indices) glDrawElements(mode, count, GL_UNSIGNED_SHORT, indices);
 		else glDrawArrays(mode, 0, count);
 	}
@@ -886,6 +895,7 @@ DWORD RenderCreatePixelProgram(const D3DPIXELSHADERDEF * d) {
 	p->third = (modes >> 10 & 31) != 0;
 	p->fourth = (modes >> 15 & 31) != 0;
 	p->weightConstant = (d->PSAlphaInputs[1] >> 24 & 15) == CONSTANT0;
+	p->paint = count == 8;
 	if (modes >> 5 & 31 && count) p->second = (d->PSRGBInputs[count - 1] >> 24 & 15) == REGISTER0 ? 1 : 2;
 	return NewHandle(NULL, p);
 }
