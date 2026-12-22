@@ -48,7 +48,7 @@ CXXFLAGS := $(FLAGS) -std=gnu++98 -fpermissive
 # Files are read straight into structures, whose packing was /Zp4 in the game and /Zp8 elsewhere.
 $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
-$(PLATFORM_O): PACK := -mno-align-double -std=gnu++17
+$(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17
 
 .PHONY: all objects check report clean
 all: $(TARGET)

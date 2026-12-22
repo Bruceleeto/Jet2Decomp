@@ -9,7 +9,7 @@
 /* A device's interface: what cvFs calls for the device and for each file handle it opened. */
 typedef struct {
 	void (*exec)(void);
-	void (*entryerr)(void (*func)(void *), void *obj);
+	void (*entryerr)(void (*func)(void *, const char *, Sint32), void *obj);
 	Sint32 (*getfilesize)(const char *file);
 	void *unusedSlot_0x0c;
 	void *(*open)(const char *file, Sint32 a, Sint32 b);
@@ -58,10 +58,11 @@ extern int sprintf(char *, const char *, ...);
 
 // Address: 0x0013D840
 // Status: matching
-void cvFsCallUsrErrFn(void *p)
+// The original took and passed on the object alone, so the message was whatever the stack held.
+void cvFsCallUsrErrFn(void *p, const char *msg, Sint32 code)
 {
 	if (cvfs_errfn != 0)
-		cvfs_errfn(cvfs_errobj);
+		cvfs_errfn(cvfs_errobj, msg, code);
 }
 
 // Address: 0x0013D860

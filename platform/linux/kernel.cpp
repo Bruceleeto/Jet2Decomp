@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,9 @@
 #include <vector>
 #include <xtl.h>
 #include "../platform.h"
+
+// glibc's layout, which -malign-double and -mms-bitfields both change (Makefile)
+static_assert(offsetof(struct stat64, st_size) == 44, "the system's structures are laid out wrongly");
 
 namespace {
 
