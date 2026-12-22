@@ -11,6 +11,7 @@ Free, the inline members at the end of the file: they follow in source order.
 #include <string.h>
 #include "../Stage/CPointRegistry.hpp"
 #include "CTextureSlots.hpp"
+#include "../Files/Records.hpp"
 #include "../../MUSASHI/CMGameGL.hpp"
 #include "../../MUSASHI/MGameGL.hpp"
 
@@ -348,13 +349,12 @@ void CTextureSlots::ReleaseTexture(UINT key) {
 DWORD CTextureSlots::ParseTextureList(void * records) {
 	UINT keys[100];
 	UINT count = 0;
-	DWORD * record = (DWORD *)records;
-	DWORD size = *record;
-	while (size != 0) {
-		record++;
-		keys[count] = ParseTexture(record);
-		record = (DWORD *)((BYTE *)record + size);
-		size = *record;
+	BYTE * next = (BYTE *)records;
+	DWORD size;
+	while ((size = ReadWord(next)) != 0) {
+		next += 4;
+		keys[count] = ParseTexture(AlignRecord(next, size));
+		next += size;
 		count++;
 	}
 	UINT * block = (UINT *)operator new(count * 4 + 4);

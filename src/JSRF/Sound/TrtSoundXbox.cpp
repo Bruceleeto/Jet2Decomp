@@ -110,10 +110,11 @@ WavInfo::WavInfo(UINT id, void * fileBuf, UINT copies) {
 		p += sizeof(WavFileHead);
 		if (((WavFormatChunk *)p)->formatTag == WAVE_FORMAT_PCM) {
 			p += sizeof(WavFormatChunk);
-			WavSampleChunk * chunk = (WavSampleChunk *)(p + sizeof(DWORD) + *(DWORD *)p);
-			if (chunk->id[0] == 's' && chunk->id[1] == 'm' && chunk->id[2] == 'p' && chunk->id[3] == 'l' && chunk->loopCount != 0) {
-				this->loopStarts[i] = (int)((float)chunk->loops[0].start * (1000.0f / 22050.0f));
-				this->loopEnds[i] = (int)((float)chunk->loops[0].end * (1000.0f / 22050.0f));
+			const BYTE * after = p + sizeof(DWORD) + *(DWORD *)p;
+			WavSampleChunk chunk;   // copied: sound data of an odd length puts it at an odd address
+			if (memcmp(after, "smpl", 4) == 0 && (memcpy(&chunk, after, sizeof chunk), chunk.loopCount != 0)) {
+				this->loopStarts[i] = (int)((float)chunk.loops[0].start * (1000.0f / 22050.0f));
+				this->loopEnds[i] = (int)((float)chunk.loops[0].end * (1000.0f / 22050.0f));
 			}
 		}
 		p = (BYTE *)fileBuf + entry->next;

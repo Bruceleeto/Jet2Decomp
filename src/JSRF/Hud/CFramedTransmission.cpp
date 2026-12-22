@@ -179,7 +179,7 @@ int CFramedTransmission::NamePosition(int index) {
 				if (c == '$') {
 					c = src[1];
 					if (c == 'p' || c == 'P') {
-						*(short *)dst = *(short *)src;
+						memcpy(dst, src, 2);
 						name = n;
 						dst += 2;
 						n += 2;
@@ -383,7 +383,7 @@ float CFramedTransmission::RowTextWidth(int characterIndex) {
 		WORD ch = c & 0xFF;
 		if (ch >= 0x80 && ch < 0xA0) {
 			width += 26.0f;
-			*(short *)dst = *(short *)src;
+			memcpy(dst, src, 2);
 			dst += 2;
 			src += 2;
 		} else if (ch == '$') {

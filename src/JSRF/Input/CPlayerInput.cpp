@@ -10,6 +10,7 @@ follow in source order.
 */
 
 #include <string.h>
+#include "../Files/Records.hpp"
 #include "../Event/PlayerCameraModes.hpp"
 #include "PadHost.hpp"
 #include "../../MUSASHI/MMath.hpp"
@@ -955,14 +956,14 @@ BOOL CPlayerInput::SearchGraph(PathGraph * graph, PathNode * node, D3DVECTOR * f
 		for (UINT j = 0; j < node->neighbourCount; j++) {
 			UINT k;
 			for (k = 0; k < depth; k++) {
-				if (path[k] == node->neighbours[j]) {
+				if (path[k] == ReadWord(&node->neighbours[j])) {
 					break;
 				}
 			}
 			if (k < depth) {
 				continue;
 			}
-			path[depth] = node->neighbours[j];
+			path[depth] = ReadWord(&node->neighbours[j]);
 			if (this->remainingLengths[path[depth]] != 0.0f) {
 				float next = vDist(&graph->nodes[path[depth]].position, to) + length;
 				if (this->remainingLengths[path[depth]] < 0.0f) {

@@ -29,6 +29,7 @@ the copy loop of ReadCustomTagFile keeps it in a register only then.
 
 #include <string.h>
 #include "FileManager.hpp"
+#include "Records.hpp"
 #include "../Graffiti/CGraffitiMenu.hpp"
 #include "../Player/CPlayer.hpp" // CameraBlock
 #include "../Core/CTextureSlots.hpp"
@@ -1930,9 +1931,6 @@ void FileManager::freeMissionBin(UINT fileId) {
 // Reads the mission data file D:\Media\Mission\mssnCCNN.dat: one record per
 // mission part, copied (0x50 bytes) into tableA and with a drawing record
 // built from the mesh behind it in tableB.
-// The file buffer is read into a local before the record cast: without it the
-// two table stores (tableA[index] =, tableB[index] =) swap ecx and edx (the
-// local renumbers VC7's temporaries).
 BOOL FileManager::readMissionDat() {
 	BOOL readOk;
 	char path[260];
@@ -1955,13 +1953,14 @@ BOOL FileManager::readMissionDat() {
 		memset(this->missionDatReading->tableB, 0, this->missionDatReading->count * 4);
 		{
 			void * file = this->missionDatFile;
-			MissionDatRecord * record = (MissionDatRecord *)file;
+			BYTE * next = (BYTE *)file;
 			HRESULT hr = g_batchBuffer.AllocBuffers();
 			if (hr >= 0) {
 				int index;
-				do {
-					MissionDatRecord * cur = record;
-					if (cur->index >= 0 && record->index < (int)this->missionDatReading->count) {
+				while ((index = (int)ReadWord(next)) >= 0) {
+					UINT size = ReadWord(next + 4);
+					MissionDatRecord * record = (MissionDatRecord *)AlignRecord(next, size);
+					if (index < (int)this->missionDatReading->count) {
 						this->missionDatReading->tableA[record->index] = new MissionDatRecordHead;
 						*this->missionDatReading->tableA[record->index] = *record;
 						FileSection * mesh = &record->mesh;
@@ -1969,9 +1968,8 @@ BOOL FileManager::readMissionDat() {
 						this->missionDatReading->tableB[record->index] = new BatchDrawRecord;
 						AppendBatchMesh(this->missionDatReading->tableB[record->index], record->index, g_pMGameGLInterface, g_drawFactory, (MeshDescription **)&mesh->first);
 					}
-					index = cur->index;
-					record = (MissionDatRecord *)((BYTE *)record + record->size);
-				} while (index >= 0);
+					next += size;
+				}
 				g_batchBuffer.CreateMeshHandle();
 			}
 		}

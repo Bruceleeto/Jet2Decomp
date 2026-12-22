@@ -8,6 +8,7 @@ StageBin, CStageRegions, CTalkRegistry, 0x0006A1B0-0x0006C6E0.
 #include "../Stage/CStageRegions.hpp"
 #include "../Core/CTextureSlots.hpp"
 #include "../Core/KeyframeAnimation.hpp"
+#include "Records.hpp"
 
 inline BOOL IsRegionVisible(CStageRegions * regions, int id) {
 	if (id >= 0 && (regions->visible[id >> 5] & (1 << (id & 0x1F)))) {
@@ -735,18 +736,18 @@ StageBin::~StageBin() {
 // Address: 0x0006B390
 // Status: matching
 // The test of mode is kept with the same Create call in both arms: VC7 merges
-// identical arms and drops the test otherwise. The record fields are read in
-// the order model, extra, textureCount, mode, which gives the original's
-// registers and stack slots.
+// identical arms and drops the test otherwise.
 // Loads model set modelSet from its records: each creates (or adds a
 // reference to) a model; the set keeps the list of its models.
-void StageBin::LoadModelSet(UINT modelSet, UINT * record) {
+void StageBin::LoadModelSet(UINT modelSet, UINT * records) {
+	BYTE * next = (BYTE *)records;
 	UINT * ids = (UINT *)operator new(this->modelCnt * sizeof(UINT));
 	UINT count = 0;
-	UINT kind = record[0];
-	while (kind != 0) {
+	UINT kind;
+	while ((kind = ReadWord(next)) != 0) {
+		UINT size = ReadWord(next + 8) + ReadWord(next + 16) * 4 + 0x14;
+		UINT * record = (UINT *)AlignRecord(next, size);
 		UINT model = record[1];
-		UINT extra = record[2];
 		UINT textureCount = record[4];
 		UINT mode = record[3];
 		if (this->models[model].progress != NULL) {
@@ -803,19 +804,17 @@ void StageBin::LoadModelSet(UINT modelSet, UINT * record) {
 				this->models[model].refs = 1;
 			}
 		}
-		record = (UINT *)((BYTE *)record + extra + textureCount * 4 + 0x14);
+		next += size;
 		ids[count] = model;
 		count++;
-		kind = record[0];
 	}
-	record++;
 	this->modelSets[modelSet].list = (StageModelList *)operator new(count * 4 + 4);
 	this->modelSets[modelSet].list->count = count;
 	memcpy(this->modelSets[modelSet].list->models, ids, count * 4);
 	if (ids != NULL) {
 		operator delete(ids);
 	}
-	this->modelSets[modelSet].handle = g_textureSlots.ParseTextureList(record);
+	this->modelSets[modelSet].handle = g_textureSlots.ParseTextureList(next + 4);
 }
 
 // Address: 0x0006B6A0

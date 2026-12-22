@@ -174,7 +174,7 @@ int CUnframedTransmission::NamePosition(int index) {
 				if (c == '$') {
 					c = src[1];
 					if (c == 'p' || c == 'P') {
-						*(short *)dst = *(short *)src;
+						memcpy(dst, src, 2);
 						name = n;
 						dst += 2;
 						n += 2;
@@ -392,7 +392,7 @@ void CUnframedTransmission::CopyRowText(int characterIndex) {
 		while (c != 0) {
 			WORD ch = c & 0xFF;
 			if (ch >= 0x80 && ch < 0xA0) {
-				*(short *)dst = *(short *)src;
+				memcpy(dst, src, 2);
 				dst += 2;
 				src += 2;
 			} else if (ch == '$') {
@@ -412,7 +412,7 @@ void CUnframedTransmission::CopyRowText(int characterIndex) {
 				case 'e':
 				case 'n':
 				case 'r':
-					*(short *)dst = *(short *)src;
+					memcpy(dst, src, 2);
 					dst += 2;
 					src += 2;
 					break;
