@@ -344,7 +344,7 @@ HRESULT __stdcall CBufferBase::LockVertices(BYTE * * data, DWORD flags) {
 	return 0;
 }
 
-void CBufferBase::Pack() {
+void CBufferBase::Pack(bool strip) {
 	if (this->packed || this->vertexBuffer == NULL) return;
 	const void * vertices = (const void *)this->vertexBuffer->Data;
 	UINT size = RenderPackedSize(vertices, this->vertexCount, this->vertexFormat);
@@ -354,15 +354,37 @@ void CBufferBase::Pack() {
 	D3DResource_Release((D3DResource *)this->vertexBuffer);
 	this->vertexBuffer = smaller;
 	this->packed = true;
+	if (this->indexBuffer == NULL) return;
+	const WORD * indices = (const WORD *)this->indexBuffer->Data;
+	D3DIndexBuffer * fewer;
+	size = RenderPackIndices(indices, this->indexCount, strip, (const void *)smaller->Data, NULL);
+	if (size == 0 || D3DDevice_CreateIndexBuffer(size, 0, 0, D3DPOOL_DEFAULT, &fewer) < 0) return;
+	RenderPackIndices(indices, this->indexCount, strip, (const void *)smaller->Data, (void *)fewer->Data);
+	D3DResource_Release((D3DResource *)this->indexBuffer);
+	this->indexBuffer = fewer;
+	this->packedIndices = true;
 }
 
 void CBufferBase::Unpack() {
+	if (this->packedIndices) {
+		D3DIndexBuffer * words;
+		if (D3DDevice_CreateIndexBuffer(this->indexCount * 2, 0, 0, D3DPOOL_DEFAULT, &words) < 0) return;
+		RenderUnpackIndices((const void *)this->indexBuffer->Data, 0, this->indexCount, (WORD *)words->Data);
+		D3DResource_Release((D3DResource *)this->indexBuffer);
+		this->indexBuffer = words;
+		this->packedIndices = false;
+	}
 	D3DVertexBuffer * whole;
 	if (D3DDevice_CreateVertexBuffer(this->vertexSize * this->vertexCount, 0, 0, D3DPOOL_DEFAULT, &whole) < 0) return;
 	RenderUnpack((const void *)this->vertexBuffer->Data, 0, this->vertexCount, (void *)whole->Data);
 	D3DResource_Release((D3DResource *)this->vertexBuffer);
 	this->vertexBuffer = whole;
 	this->packed = false;
+}
+
+void CBufferBase::DrawIndices(D3DPRIMITIVETYPE type, UINT count, UINT first) {
+	if (this->packedIndices) RenderDrawPacked(type, count, (const void *)this->indexBuffer->Data, first);
+	else RenderDrawStream(type, count, (WORD *)this->indexBuffer->Data + first);
 }
 
 // Address: 0x00155E50
@@ -397,7 +419,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedTriangles() {
 	UINT triangles = this->triangleCount;
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	RenderDrawStream(D3DPT_TRIANGLELIST, triangles * 3, (WORD *)this->indexBuffer->Data);
+	this->DrawIndices(D3DPT_TRIANGLELIST, triangles * 3, 0);
 	return 0;
 }
 
@@ -406,7 +428,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedTriangles() {
 HRESULT __stdcall CBufferBase::DrawIndexedTriangleList(UINT triangles, UINT firstIndex) {
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	RenderDrawStream(D3DPT_TRIANGLELIST, triangles * 3, (WORD *)this->indexBuffer->Data + firstIndex);
+	this->DrawIndices(D3DPT_TRIANGLELIST, triangles * 3, firstIndex);
 	return 0;
 }
 
@@ -416,7 +438,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedStrip() {
 	UINT triangles = this->indexCount - 2;
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	RenderDrawStream(D3DPT_TRIANGLESTRIP, triangles + 2, (WORD *)this->indexBuffer->Data);
+	this->DrawIndices(D3DPT_TRIANGLESTRIP, triangles + 2, 0);
 	return 0;
 }
 
@@ -425,7 +447,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedStrip() {
 HRESULT __stdcall CBufferBase::DrawIndexedTriangleStrip(UINT triangles, UINT firstIndex) {
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	RenderDrawStream(D3DPT_TRIANGLESTRIP, triangles + 2, (WORD *)this->indexBuffer->Data + firstIndex);
+	this->DrawIndices(D3DPT_TRIANGLESTRIP, triangles + 2, firstIndex);
 	return 0;
 }
 
@@ -433,6 +455,7 @@ HRESULT __stdcall CBufferBase::DrawIndexedTriangleStrip(UINT triangles, UINT fir
 // Status: matching
 // The data pointer of the index buffer; the third argument is not used.
 HRESULT __stdcall CBufferBase::GetIndexData(WORD * * data, DWORD unused) {
+	if (this->packedIndices) this->Unpack();
 	*data = (WORD *)this->indexBuffer->Data;
 	return 0;
 }

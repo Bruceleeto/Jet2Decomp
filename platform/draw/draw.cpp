@@ -357,6 +357,34 @@ void RenderDraw(D3DPRIMITIVETYPE type, UINT count, const void * vertices, UINT s
 void RenderSetStream(UINT stream, const void * vertices, UINT stride) { s_streams[stream & 3] = { (const BYTE *)vertices, stride }; }
 void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices) { Draw(type, count, s_streams, indices); }
 
+void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT count, const void * indices, UINT first) {
+	static std::vector<WORD> seen;
+	D3DMATRIX clip;
+	bool fixed = !(s_vertexShader & 1);      // a program may move them anywhere
+	if (fixed) ClipMatrix(&clip);
+	if (seen.size() < count * 2 + 8) seen.resize(count * 2 + 8);
+	count = UnpackInView(indices, first, count, s_streams[0].data, fixed ? &clip : NULL, seen.data());
+	if (!count) return;
+	// only the vertices that they use
+	static std::vector<WORD> place(0x10000);
+	static std::vector<BYTE> whole;
+	const void * packed = s_streams[0].data;
+	UINT size = RenderUnpack(packed, 0, 0, NULL), low = 0xFFFF, high = 0, used = 0;
+	for (UINT i = 0; i < count; i++) low = std::min(low, (UINT)seen[i]), high = std::max(high, (UINT)seen[i]);
+	std::fill(place.begin() + low, place.begin() + high + 1, 0);
+	for (UINT i = 0; i < count; i++) place[seen[i]] = 1;
+	if (whole.size() < (high - low + 1) * size) whole.resize((high - low + 1) * size);
+	for (UINT v = low; v <= high;) {
+		UINT from = v;
+		while (v <= high && place[v]) place[v] = used + v - from, v++;
+		if (v > from) RenderUnpack(packed, from, v - from, &whole[used * size]), used += v - from;
+		else v++;
+	}
+	for (UINT i = 0; i < count; i++) seen[i] = place[seen[i]];
+	VertexStream streams[4] = { { whole.data(), size } };
+	Draw(type, count, streams, seen.data());
+}
+
 void DrawTimes() {
 	static const bool times = getenv("JSRF_TIMES") != NULL;
 	static double last, since, work;

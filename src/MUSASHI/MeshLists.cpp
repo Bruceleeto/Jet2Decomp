@@ -2223,7 +2223,7 @@ BufferEntry * __stdcall CBufferEntryList::MakeEntryFromMesh(DWORD layout, const 
 						ChangeProtection(memory, mesh->vertexCount * vertexSize, 2);
 					}
 					if (wide == 0 && !((DWORD)flags & 0x80000000)) {
-						buffer->Pack();   // not of the original
+						buffer->Pack((mesh->primitiveKind & 1) != 0);   // not of the original
 					}
 					entry->buffer = buffer;
 					entry->data = memory;

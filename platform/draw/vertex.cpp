@@ -580,6 +580,13 @@ void LayoutOfFormat(DWORD format, VertexLayout * layout) {
 	for (UINT i = 0; i < (format >> 8 & 15) && i < 4; i++) add(9 + i, sizes[format >> (16 + 2 * i) & 3]);
 }
 
+void ClipMatrix(D3DMATRIX * all) {
+	const VertexState & s = g_vertexState;
+	D3DMATRIX worldView;
+	Multiply(s.transforms[D3DTS_WORLD], s.transforms[D3DTS_VIEW], &worldView);
+	Multiply(worldView, s.transforms[D3DTS_PROJECTION], all);
+}
+
 void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
                    const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
 	if (program) RunProgram(*program, streams, first, count, stages, out);

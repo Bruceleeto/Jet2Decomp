@@ -124,3 +124,126 @@ UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices) 
 	}
 	return p.whole;
 }
+
+// ---- indices ----
+// A byte each, in blocks of triangles whose vertices are within 256 of each other, and two in the few others. They keep their places, by which the
+// materials' parts of a mesh are drawn; a strip's block needs the next one's first two. A block has a box around it, in
+// 256ths of the positions' grid, and those outside the view are not drawn.
+namespace {
+struct Block {
+	uint32_t first;            // of its indices; the last block is only that, their count
+	uint32_t at : 31, wide : 1;   // its bytes, from the first block's; two for an index
+	uint16_t base;
+	uint8_t low[3], high[3];
+};
+struct Blocks { uint32_t count, strip; };   // then the blocks, then the bytes
+enum { BLOCK_TRIANGLES = 128, FEW = 8, WIDE_TRIANGLES = 32 };
+
+const Block * First(const void * packed) { return (const Block *)((const Blocks *)packed + 1); }
+const Block * Holding(const void * packed, UINT index) {
+	const Block * b = First(packed), * end = b + ((const Blocks *)packed)->count;
+	return std::upper_bound(b, end, index, [](UINT i, const Block & block) { return i < block.first; }) - 1;
+}
+// From triangle t to the end of the block that begins there; whether it is one of two bytes an index
+bool EndBlock(const WORD * indices, UINT triangles, UINT each, UINT * t, UINT * base) {
+	UINT low = 0xFFFF, high = 0, first = *t, end = first;
+	for (; end < triangles && end - first < BLOCK_TRIANGLES; end++) {
+		const WORD * i = indices + end * each;
+		UINT least = std::min(low, (UINT)std::min(i[0], std::min(i[1], i[2]))), most = std::max(high, (UINT)std::max(i[0], std::max(i[1], i[2])));
+		if (most - least > 255) break;
+		low = least, high = most;
+	}
+	bool wide = end < triangles && end - first < FEW;
+	*t = wide ? std::min(first + WIDE_TRIANGLES, triangles) : end;
+	*base = wide ? 0 : low;
+	return wide;
+}
+UINT CountBlocks(const WORD * indices, UINT triangles, UINT each) {
+	UINT blocks = 0, base;
+	for (UINT t = 0; t < triangles; blocks++) EndBlock(indices, triangles, each, &t, &base);
+	return blocks;
+}
+}  // namespace
+
+UINT RenderPackIndices(const WORD * indices, UINT count, bool strip, const void * packed, void * out) {
+	const Packed & p = *(const Packed *)packed;
+	const BYTE * vertices = (const BYTE *)(&p + 1);
+	if (count < 3) return 0;
+	UINT each = strip ? 1 : 3, triangles = strip ? count - 2 : count / 3, blocks = 0, bytes = 0;
+	if (out) *(Blocks *)out = { CountBlocks(indices, triangles, each), strip };
+	Block * b = out ? (Block *)First(out) : NULL;
+	BYTE * data = b ? (BYTE *)(b + ((Blocks *)out)->count + 1) : NULL;
+	for (UINT t = 0; t < triangles; blocks++) {
+		UINT first = t, low;
+		bool wide = EndBlock(indices, triangles, each, &t, &low);
+		// a strip's last two, and what is left of a list, are the last block's
+		UINT from = first * each, end = t == triangles ? count : t * each;
+		bytes += bytes & wide;
+		if (b) {
+			Block & block = b[blocks];
+			block.first = from, block.at = bytes, block.wide = wide, block.base = low;
+			uint16_t box[2][3] = { { 0xFFFF, 0xFFFF, 0xFFFF }, { 0, 0, 0 } };
+			for (UINT i = from; i < t * each + (strip ? 2 : 0); i++) {
+				const uint16_t * at = (const uint16_t *)(vertices + indices[i] * p.stride);
+				for (int axis = 0; axis < 3; axis++) box[0][axis] = std::min(box[0][axis], at[axis]), box[1][axis] = std::max(box[1][axis], at[axis]);
+			}
+			for (int axis = 0; axis < 3; axis++) block.low[axis] = box[0][axis] >> 8, block.high[axis] = box[1][axis] >> 8;
+			for (UINT i = from; i < end; i++) {
+				if (wide) ((WORD *)(data + bytes))[i - from] = indices[i];
+				else data[bytes + i - from] = indices[i] - low;
+			}
+		}
+		bytes += (end - from) << wide;
+	}
+	if (b) b[blocks].first = count;
+	UINT size = sizeof(Blocks) + (blocks + 1) * sizeof(Block) + bytes;
+	if (size >= count * 2) return 0;
+	return size;
+}
+
+void RenderUnpackIndices(const void * packed, UINT first, UINT count, WORD * out) {
+	const Block * b = Holding(packed, first);
+	const BYTE * data = (const BYTE *)(First(packed) + ((const Blocks *)packed)->count + 1);
+	for (UINT i = first; i < first + count; b++) {
+		UINT end = std::min((UINT)b[1].first, first + count);
+		if (b->wide) memcpy(out, (const WORD *)(data + b->at) + (i - b->first), (end - i) * 2), out += end - i, i = end;
+		else for (const BYTE * from = data + b->at + (i - b->first); i < end; i++) *out++ = b->base + *from++;
+	}
+}
+
+// Those of the triangles in view, of `count` indices from `first` on; clip: from the mesh to the picture, NULL to keep all
+UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX * clip, WORD * out) {
+	const Packed & p = *(const Packed *)vertices;
+	bool strip = ((const Blocks *)packed)->strip;
+	UINT end = first + count - (strip ? 2 : 0), made = 0;   // of the indices that begin a triangle
+	auto outside = [&](const Block & b) {
+		UINT all = 63;
+		for (int corner = 0; corner < 8 && all; corner++) {
+			float v[3], c[4];
+			for (int k = 0; k < 3; k++) v[k] = p.origin[k] + ((corner >> k & 1 ? b.high[k] + 1 : b.low[k]) << 8) * p.step[k];
+			for (int k = 0; k < 4; k++) c[k] = v[0] * clip->m[0][k] + v[1] * clip->m[1][k] + v[2] * clip->m[2][k] + clip->m[3][k];
+			all &= (c[0] < -c[3]) | (c[0] > c[3]) << 1 | (c[1] < -c[3]) << 2 | (c[1] > c[3]) << 3 | (c[2] < 0) << 4 | (c[2] > c[3]) << 5;
+		}
+		return all != 0;
+	};
+	const Block * b = Holding(packed, first);
+	for (UINT i = first; i < end;) {
+		UINT from = i;
+		while (i < end && !(clip && outside(*b))) i = std::min((UINT)b[1].first, end), b++;
+		if (i > from) {
+			if (!strip) {
+				RenderUnpackIndices(packed, from, i - from, out + made);
+				made += i - from;
+			} else {
+				// joined by triangles without area, an even number of indices before one that begins as the first did
+				WORD last = made ? out[made - 1] : 0;
+				UINT joint = made ? 2 + ((made ^ from ^ first) & 1) : (from ^ first) & 1;
+				RenderUnpackIndices(packed, from, i - from + 2, out + made + joint);
+				for (UINT k = 0; k < joint; k++) out[made + k] = made && !k ? last : out[made + joint];
+				made += joint + i - from + 2;
+			}
+		}
+		if (i < end) i = std::min((UINT)b[1].first, end), b++;
+	}
+	return made;
+}

@@ -37,6 +37,9 @@ void RenderSetPixelConstants(DWORD, const void *, UINT) {}
 void RenderDraw(D3DPRIMITIVETYPE, UINT, const void *, UINT, const WORD *) {}
 void RenderSetStream(UINT, const void *, UINT) {}
 void RenderDrawStream(D3DPRIMITIVETYPE, UINT, const WORD *) {}
+void RenderDrawPacked(D3DPRIMITIVETYPE, UINT, const void *, UINT) {}
+UINT RenderPackIndices(const WORD *, UINT, bool, const void *, void *) { return 0; }
+void RenderUnpackIndices(const void *, UINT, UINT, WORD *) {}
 void RendererPad(XINPUT_GAMEPAD *) {}
 UINT RenderPackedSize(const void *, UINT, DWORD) { return 0; }
 void RenderPack(const void *, UINT, DWORD, void *) {}

@@ -28,14 +28,16 @@ struct CBufferBase : VertexFormat {
 	UINT         triangleCount;     // 0x1C, indexCount / 3
 	ULONG        refCount;      // 0x20
 	bool         packed;        // not of the original: the vertices are the renderer's (Renderer.hpp)
+	bool         packedIndices; // and so are the indices
 
 	CBufferBase() : vertexBuffer(NULL), indexBuffer(NULL), vertexFormat(0), vertexSize(0), vertexCount(0),
-		indexCount(0), triangleCount(0), refCount(0), packed(false) {}
+		indexCount(0), triangleCount(0), refCount(0), packed(false), packedIndices(false) {}
 	~CBufferBase() {}
 	// Layout: stand-in (an uncalled member whose delete places the deleting destructor)
 	void Delete_MAYBE() { delete this; } // never called; places the deleting destructor
-	void Pack();        // not of the original: of a buffer that is only drawn from here on
-	void Unpack();      // for one that is locked after all
+	void Pack(bool strip);   // not of the original: of a buffer that is only drawn from here on
+	void Unpack();           // for one that is locked after all
+	void DrawIndices(D3DPRIMITIVETYPE type, UINT count, UINT first);
 	void CallDestructor();                                                       // 0x0014D4B0
 	void ReleaseBuffers();                                                       // 0x0014D5F0
 

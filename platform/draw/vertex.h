@@ -34,6 +34,8 @@ VertexProgram * MakeVertexProgram(const DWORD * declaration, const DWORD * code)
 void FreeVertexProgram(VertexProgram * program);
 void LayoutOfFormat(DWORD format, VertexLayout * layout);
 
+void ClipMatrix(D3DMATRIX * all);   /* the fixed pipeline's, from a mesh to the picture */
+
 /* The vertices from first on, with the texture coordinates of the stages in the mask; program NULL: the fixed pipeline, whose format has positions already transformed or not */
 void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
                    const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out);

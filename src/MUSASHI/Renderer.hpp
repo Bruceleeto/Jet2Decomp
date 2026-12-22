@@ -61,6 +61,9 @@ void RenderSetPixelConstants(DWORD first, const void * data, UINT count);
 UINT RenderPackedSize(const void * vertices, UINT count, DWORD format);
 void RenderPack(const void * vertices, UINT count, DWORD format, void * out);
 UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices);
+// The same for the indices of packed vertices: the size (out NULL: only that), 0 to keep them; and back again
+UINT RenderPackIndices(const WORD * indices, UINT count, bool strip, const void * packed, void * out);
+void RenderUnpackIndices(const void * packed, UINT first, UINT count, WORD * out);
 
 // ---- drawing ----
 
@@ -68,5 +71,6 @@ UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices);
 void RenderDraw(D3DPRIMITIVETYPE type, UINT count, const void * vertices, UINT stride, const WORD * indices);
 void RenderSetStream(UINT stream, const void * vertices, UINT stride);   // stride 0: packed ones
 void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices);
+void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT count, const void * indices, UINT first);
 
 #endif
