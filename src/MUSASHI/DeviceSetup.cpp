@@ -146,15 +146,9 @@ static inline DWORD FtoDW(float f) {
 	return *(DWORD *)&f;
 }
 
-// The deferred branch of d3d8.h's inline D3DDevice_SetRenderState: the state's flag from the
-// table, then the value in the one array of render states. `index` counts from 0x52.
+// A state after the 82 simple ones
 static inline void setDeferredRenderState(DWORD index, DWORD value) {
-	D3D__DirtyFlags |= D3DDIRTYFROMRENDERSTATE[index];
-	D3D__RenderState[0x52 + index] = value;
-}
-
-static inline void setTextureState(DWORD stage, DWORD type, DWORD value) {
-	D3D__TextureState[stage][type] = value;
+	RenderState(D3DRS_SIMPLE_MAX + index, value);
 }
 
 // Address: 0x001564B0
@@ -172,21 +166,17 @@ static inline void setTextureState(DWORD stage, DWORD type, DWORD value) {
 // words go through the setTextureState inline with `bit` computed before the last of them (the
 // original shifts the constant 1 register there and stores that word as an immediate).
 HRESULT CMGameGL::SetDefaultState(MGLCLASS * params) {
-	D3DDevice_SetRenderState_ZEnable(params->depthEnabled);
-	D3DDevice_SetRenderState_Simple(0x4035C, 1);
-	D3D__RenderState[64] = 1;
-	D3DDevice_SetRenderState_Simple(0x40354, 0x203);
-	D3D__RenderState[57] = 0x203;
-	D3DDevice_SetRenderState_ZBias(0);
-	D3DDevice_SetRenderState_FillMode(0x1B02);
-	D3DDevice_SetRenderState_Simple(0x4037C, 0x1D01);
-	D3D__RenderState[66] = 0x1D01;
-	D3DDevice_SetRenderState_CullMode(0x901);
-	D3DDevice_SetRenderState_Simple(0x40310, 1);
-	D3D__RenderState[65] = 1;
+	RenderState(D3DRS_ZENABLE, params->depthEnabled);
+	RenderState(D3DRS_ZWRITEENABLE, 1);
+	RenderState(D3DRS_ZFUNC, 0x203);
+	RenderState(D3DRS_ZBIAS, 0);
+	RenderState(D3DRS_FILLMODE, 0x1B02);
+	RenderState(D3DRS_SHADEMODE, 0x1D01);
+	RenderState(D3DRS_CULLMODE, 0x901);
+	RenderState(D3DRS_DITHERENABLE, 1);
 	setDeferredRenderState(11, 0);
-	D3DDevice_SetRenderState_EdgeAntiAlias(0);
-	D3DDevice_SetRenderState_VertexBlend(0);
+	RenderState(D3DRS_EDGEANTIALIAS, 0);
+	RenderState(D3DRS_VERTEXBLEND, 0);
 	setDeferredRenderState(10, 0);
 	setDeferredRenderState(23, 0);
 	setDeferredRenderState(13, 1);
@@ -199,44 +189,31 @@ HRESULT CMGameGL::SetDefaultState(MGLCLASS * params) {
 		setDeferredRenderState(18, 1);
 	}
 	setDeferredRenderState(12, 0);
-	D3DDevice_SetRenderState_NormalizeNormals(0);
-	D3DDevice_SetRenderState_Simple(0x40304, 0);
-	D3D__RenderState[59] = 0;
-	D3DDevice_SetRenderState_Simple(0x40344, 0x302);
-	D3D__RenderState[62] = 0x302;
-	D3DDevice_SetRenderState_Simple(0x40348, 0x303);
-	D3D__RenderState[63] = 0x303;
-	D3DDevice_SetRenderState_TextureFactor(0xFFFFFFFF);
-	D3DDevice_SetRenderState_Simple(0x40350, 0x8006);
-	D3D__RenderState[74] = 0x8006;
-	D3DDevice_SetRenderState_Simple(0x40300, 0);
-	D3D__RenderState[60] = 0;
-	D3DDevice_SetRenderState_Simple(0x40340, 0);
-	D3D__RenderState[61] = 0;
-	D3DDevice_SetRenderState_Simple(0x4033C, 0x204);
-	D3D__RenderState[58] = 0x204;
+	RenderState(D3DRS_NORMALIZENORMALS, 0);
+	RenderState(D3DRS_ALPHABLENDENABLE, 0);
+	RenderState(D3DRS_SRCBLEND, 0x302);
+	RenderState(D3DRS_DESTBLEND, 0x303);
+	RenderState(D3DRS_TEXTUREFACTOR, 0xFFFFFFFF);
+	RenderState(D3DRS_BLENDOP, 0x8006);
+	RenderState(D3DRS_ALPHATESTENABLE, 0);
+	RenderState(D3DRS_ALPHAREF, 0);
+	RenderState(D3DRS_ALPHAFUNC, 0x204);
 	setDeferredRenderState(0, 0);
-	D3DDevice_SetRenderState_FogColor(0xFFFFFF);
+	RenderState(D3DRS_FOGCOLOR, 0xFFFFFF);
 	setDeferredRenderState(5, 0);
 	setDeferredRenderState(1, 3);
 	setDeferredRenderState(4, FtoDW(1.0f));
 	setDeferredRenderState(2, FtoDW(100.0f));
 	setDeferredRenderState(3, FtoDW(500.0f));
-	D3DDevice_SetRenderState_StencilEnable(0);
+	RenderState(D3DRS_STENCILENABLE, 0);
 	if (params->stencilBuffer != 0) {
-		D3DDevice_SetRenderState_StencilFail(0x1E00);
-		D3DDevice_SetRenderState_Simple(0x40374, 0x1E00);
-		D3D__RenderState[68] = 0x1E00;
-		D3DDevice_SetRenderState_Simple(0x40378, 0x1E01);
-		D3D__RenderState[69] = 0x1E01;
-		D3DDevice_SetRenderState_Simple(0x40364, 0x207);
-		D3D__RenderState[70] = 0x207;
-		D3DDevice_SetRenderState_Simple(0x40368, 0);
-		D3D__RenderState[71] = 0;
-		D3DDevice_SetRenderState_Simple(0x4036C, 0xFFFFFFFF);
-		D3D__RenderState[72] = 0xFFFFFFFF;
-		D3DDevice_SetRenderState_Simple(0x40360, 0xFFFFFFFF);
-		D3D__RenderState[73] = 0xFFFFFFFF;
+		RenderState(D3DRS_STENCILFAIL, 0x1E00);
+		RenderState(D3DRS_STENCILZFAIL, 0x1E00);
+		RenderState(D3DRS_STENCILPASS, 0x1E01);
+		RenderState(D3DRS_STENCILFUNC, 0x207);
+		RenderState(D3DRS_STENCILREF, 0);
+		RenderState(D3DRS_STENCILMASK, 0xFFFFFFFF);
+		RenderState(D3DRS_STENCILWRITEMASK, 0xFFFFFFFF);
 	}
 	setDeferredRenderState(26, 0);
 	setDeferredRenderState(27, 0);
@@ -248,39 +225,34 @@ HRESULT CMGameGL::SetDefaultState(MGLCLASS * params) {
 		setDeferredRenderState(29, FtoDW(0.0f));
 		setDeferredRenderState(30, FtoDW(1.0f));
 	}
-	D3DDevice_SetRenderState_LineWidth(FtoDW(1.0f));
+	RenderState(D3DRS_LINEWIDTH, FtoDW(1.0f));
 	for (UINT stage = 0; stage < 4; stage++) {
-		D3DDevice_SetTextureState_TexCoordIndex(stage, stage);
-		setTextureState(stage, 12, 1);
-		setTextureState(stage, 16, 1);
-		setTextureState(stage, 3, 2);
-		setTextureState(stage, 4, 2);
-		setTextureState(stage, 5, 0);
-		setTextureState(stage, 0, 1);
-		UINT bit = 1 << stage;
-		setTextureState(stage, 1, 1);
-		D3D__DirtyFlags |= bit | 0x800;
+		StageState(stage, D3DTSS_TEXCOORDINDEX, stage);
+		StageState(stage, 12, 1);
+		StageState(stage, 16, 1);
+		StageState(stage, 3, 2);
+		StageState(stage, 4, 2);
+		StageState(stage, 5, 0);
+		StageState(stage, 0, 1);
+		StageState(stage, 1, 1);
 		if (this->bumpMapSupported != 0 && stage < 2) {
-			D3DDevice_SetTextureState_BumpEnv(1, D3DTSS_BUMPENVMAT00, FtoDW(1.0f));
-			D3DDevice_SetTextureState_BumpEnv(1, D3DTSS_BUMPENVMAT01, 0);
-			D3DDevice_SetTextureState_BumpEnv(1, D3DTSS_BUMPENVMAT10, 0);
-			D3DDevice_SetTextureState_BumpEnv(1, D3DTSS_BUMPENVMAT11, FtoDW(1.0f));
-			D3DDevice_SetTextureState_BumpEnv(1, D3DTSS_BUMPENVLSCALE, FtoDW(1.0f));
-			D3DDevice_SetTextureState_BumpEnv(1, D3DTSS_BUMPENVLOFFSET, 0);
+			StageState(1, D3DTSS_BUMPENVMAT00, FtoDW(1.0f));
+			StageState(1, D3DTSS_BUMPENVMAT01, 0);
+			StageState(1, D3DTSS_BUMPENVMAT10, 0);
+			StageState(1, D3DTSS_BUMPENVMAT11, FtoDW(1.0f));
+			StageState(1, D3DTSS_BUMPENVLSCALE, FtoDW(1.0f));
+			StageState(1, D3DTSS_BUMPENVLOFFSET, 0);
 		}
-		D3D__DirtyFlags |= 0x400;
-		setTextureState(stage, 21, 0);
-		D3DDevice_SetTextureState_ColorKeyColor(stage, 0);
-		D3D__DirtyFlags |= bit;
-		setTextureState(stage, 9, 0);
+		StageState(stage, 21, 0);
+		StageState(stage, D3DTSS_COLORKEYCOLOR, 0);
+		StageState(stage, 9, 0);
 	}
-	setTextureState(0, 14, 2);
-	setTextureState(0, 15, 0);
-	setTextureState(0, 12, 4);
-	setTextureState(0, 18, 2);
-	setTextureState(0, 19, 0);
-	D3D__DirtyFlags |= 0x800;
-	setTextureState(0, 16, 4);
+	StageState(0, 14, 2);
+	StageState(0, 15, 0);
+	StageState(0, 12, 4);
+	StageState(0, 18, 2);
+	StageState(0, 19, 0);
+	StageState(0, 16, 4);
 	for (UINT i = 0; i < 4; i++) {
 		this->setTransform(i + 6, NULL);
 	}
@@ -440,6 +412,8 @@ HRESULT CMGameGL::CreateOrResetDevice(MGLCLASS * params, BOOL create) {
 			D3DResource_Release(this->someRenderTarget);
 			D3DDevice_GetDepthStencilSurface(&this->someZStencil);
 			D3DResource_Release(this->someZStencil);
+			if (create) RenderDefaultStates();
+			RenderStart(width, height);
 		}
 		return result;
 	} else {

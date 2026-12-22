@@ -23,6 +23,7 @@ as a function pointer table for the callers in JSRF, which do not include this h
 #include <stddef.h>
 #include "MMatrix.hpp"
 #include "MeshDescription.hpp"
+#include "Renderer.hpp"
 
 // What CMGameGL::SetViewDesc (slot 0x80) takes: the viewport and the projection
 struct ViewDesc {
@@ -174,8 +175,6 @@ int        __fastcall clamp(int x, int min, int max);                       // 0
 
 // Library functions
 DWORD ReadBytes(HANDLE hFile, void * lpBuffer, DWORD nNumberOfBytesToRead);   // 0x00024340, reads from the file
-
-	extern "C" void __stdcall D3DDevice_GetTexture2(DWORD Stage, D3DBaseTexture * * ppTexture);
 
 #include "CVertexBuffer.hpp"
 

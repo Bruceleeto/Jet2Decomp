@@ -203,7 +203,7 @@ MGLCaps * __stdcall CMGameGL::getCapabilities(DWORD unused) {
 // Address: 0x00155B20
 // Status: matching
 HRESULT __stdcall CBufferBase::SetStreamSource(UINT stream) {
-	D3DDevice_SetStreamSource(stream, this->vertexBuffer, this->vertexSize);
+	RenderSetStream(stream, (void *)this->vertexBuffer->Data, this->vertexSize);
 	return 0;
 }
 
@@ -214,7 +214,7 @@ HRESULT __stdcall CBufferBase::SetStreamSource(UINT stream) {
 HRESULT __stdcall CBufferBase::SelectVertexShader() {
 	if (g_selectedShader_MAYBE == 0) {
 		if (g_currentShader_MAYBE != this->vertexFormat) {
-			D3DDevice_SetVertexShader(this->vertexFormat);
+			RenderSetVertexShader(this->vertexFormat);
 			g_currentShader_MAYBE = this->vertexFormat;
 		}
 		return 0;
@@ -228,7 +228,7 @@ HRESULT __stdcall CBufferBase::DrawBufferStrip() {
 	UINT triangles = this->vertexCount - 2;
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_TRIANGLESTRIP, 0, triangles + 2);
+	RenderDrawStream(D3DPT_TRIANGLESTRIP, triangles + 2, NULL);
 	return 0;
 }
 
@@ -238,7 +238,7 @@ HRESULT __stdcall CBufferBase::DrawBufferTriangles() {
 	UINT triangles = this->vertexCount / 3;
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_TRIANGLELIST, 0, triangles * 3);
+	RenderDrawStream(D3DPT_TRIANGLELIST, triangles * 3, NULL);
 	return 0;
 }
 
@@ -247,7 +247,7 @@ HRESULT __stdcall CBufferBase::DrawBufferTriangles() {
 HRESULT __stdcall CBufferBase::DrawTriangleStrip(UINT triangles) {
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_TRIANGLESTRIP, 0, triangles + 2);
+	RenderDrawStream(D3DPT_TRIANGLESTRIP, triangles + 2, NULL);
 	return 0;
 }
 
@@ -256,7 +256,7 @@ HRESULT __stdcall CBufferBase::DrawTriangleStrip(UINT triangles) {
 HRESULT __stdcall CBufferBase::DrawTriangleList(UINT triangles) {
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_TRIANGLELIST, 0, triangles * 3);
+	RenderDrawStream(D3DPT_TRIANGLELIST, triangles * 3, NULL);
 	return 0;
 }
 
@@ -265,7 +265,7 @@ HRESULT __stdcall CBufferBase::DrawTriangleList(UINT triangles) {
 HRESULT __stdcall CBufferBase::DrawBufferQuads() {
 	g_perfCounters->frameTriangleCnt += this->vertexCount >> 2;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_QUADLIST, 0, this->vertexCount);
+	RenderDrawStream(D3DPT_QUADLIST, this->vertexCount, NULL);
 	return 0;
 }
 
@@ -274,7 +274,7 @@ HRESULT __stdcall CBufferBase::DrawBufferQuads() {
 HRESULT __stdcall CBufferBase::DrawQuadList(UINT quads) {
 	g_perfCounters->frameTriangleCnt += quads;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_QUADLIST, 0, quads * 4);
+	RenderDrawStream(D3DPT_QUADLIST, quads * 4, NULL);
 	return 0;
 }
 
@@ -284,7 +284,7 @@ HRESULT __stdcall CBufferBase::DrawBufferLineStrip() {
 	UINT lines = this->vertexCount - 1;
 	g_perfCounters->frameTriangleCnt += lines;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_LINESTRIP, 0, lines + 1);
+	RenderDrawStream(D3DPT_LINESTRIP, lines + 1, NULL);
 	return 0;
 }
 
@@ -294,7 +294,7 @@ HRESULT __stdcall CBufferBase::DrawBufferLines() {
 	UINT lines = this->vertexCount >> 1;
 	g_perfCounters->frameTriangleCnt += lines;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_LINELIST, 0, lines * 2);
+	RenderDrawStream(D3DPT_LINELIST, lines * 2, NULL);
 	return 0;
 }
 
@@ -304,7 +304,7 @@ HRESULT __stdcall CBufferBase::DrawBufferPoints() {
 	UINT points = this->vertexCount;
 	g_perfCounters->frameTriangleCnt += points;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_POINTLIST, 0, points);
+	RenderDrawStream(D3DPT_POINTLIST, points, NULL);
 	return 0;
 }
 
@@ -313,7 +313,7 @@ HRESULT __stdcall CBufferBase::DrawBufferPoints() {
 HRESULT __stdcall CBufferBase::DrawLineStrip(UINT lines) {
 	g_perfCounters->frameTriangleCnt += lines;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_LINESTRIP, 0, lines + 1);
+	RenderDrawStream(D3DPT_LINESTRIP, lines + 1, NULL);
 	return 0;
 }
 
@@ -322,7 +322,7 @@ HRESULT __stdcall CBufferBase::DrawLineStrip(UINT lines) {
 HRESULT __stdcall CBufferBase::DrawLineList(UINT lines) {
 	g_perfCounters->frameTriangleCnt += lines;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_LINELIST, 0, lines * 2);
+	RenderDrawStream(D3DPT_LINELIST, lines * 2, NULL);
 	return 0;
 }
 
@@ -331,7 +331,7 @@ HRESULT __stdcall CBufferBase::DrawLineList(UINT lines) {
 HRESULT __stdcall CBufferBase::DrawPointList(UINT points) {
 	g_perfCounters->frameTriangleCnt += points;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_DrawVertices(D3DPT_POINTLIST, 0, points);
+	RenderDrawStream(D3DPT_POINTLIST, points, NULL);
 	return 0;
 }
 
@@ -369,17 +369,13 @@ DWORD __stdcall CBufferBase::GetBufferProperty(UINT query) {
 	return 0;
 }
 
-// The pending index data pointer of the device.
-#define MGL_INDEX_DATA (D3D__IndexData)
-
 // Address: 0x00155EF0
 // Status: matching
 HRESULT __stdcall CBufferBase::DrawBufferIndexedTriangles() {
 	UINT triangles = this->triangleCount;
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_SetIndices(this->indexBuffer, 0);
-	D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, triangles * 3, MGL_INDEX_DATA);
+	RenderDrawStream(D3DPT_TRIANGLELIST, triangles * 3, (WORD *)this->indexBuffer->Data);
 	return 0;
 }
 
@@ -388,8 +384,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedTriangles() {
 HRESULT __stdcall CBufferBase::DrawIndexedTriangleList(UINT triangles, UINT firstIndex) {
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_SetIndices(this->indexBuffer, 0);
-	D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLELIST, triangles * 3, MGL_INDEX_DATA + firstIndex);
+	RenderDrawStream(D3DPT_TRIANGLELIST, triangles * 3, (WORD *)this->indexBuffer->Data + firstIndex);
 	return 0;
 }
 
@@ -399,8 +394,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedStrip() {
 	UINT triangles = this->indexCount - 2;
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_SetIndices(this->indexBuffer, 0);
-	D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLESTRIP, triangles + 2, MGL_INDEX_DATA);
+	RenderDrawStream(D3DPT_TRIANGLESTRIP, triangles + 2, (WORD *)this->indexBuffer->Data);
 	return 0;
 }
 
@@ -409,8 +403,7 @@ HRESULT __stdcall CBufferBase::DrawBufferIndexedStrip() {
 HRESULT __stdcall CBufferBase::DrawIndexedTriangleStrip(UINT triangles, UINT firstIndex) {
 	g_perfCounters->frameTriangleCnt += triangles;
 	g_perfCounters->drawCallCount++;
-	D3DDevice_SetIndices(this->indexBuffer, 0);
-	D3DDevice_DrawIndexedVertices(D3DPT_TRIANGLESTRIP, triangles + 2, MGL_INDEX_DATA + firstIndex);
+	RenderDrawStream(D3DPT_TRIANGLESTRIP, triangles + 2, (WORD *)this->indexBuffer->Data + firstIndex);
 	return 0;
 }
 

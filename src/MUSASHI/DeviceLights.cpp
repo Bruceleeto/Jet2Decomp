@@ -17,7 +17,7 @@ HRESULT __stdcall CDeviceLights::FreeLight(UINT index) {
 	if (index < g_lightTableCount) {
 		if (g_lightTable[index].light.Type != 0) {
 			memset(&g_lightTable[index], 0, sizeof(LightSlot));
-			return D3DDevice_LightEnable(index + 1, FALSE);
+			return RenderEnableLight(index + 1, FALSE);
 		}
 		return 1;
 	}
@@ -34,7 +34,7 @@ HRESULT __stdcall CDeviceLights::FreeLights(int index) {
 				LightSlot * slot = &g_lightTable[i];
 				if (slot->light.Type != 0) {
 					memset(slot, 0, sizeof *slot);
-					D3DDevice_LightEnable(i + 1, FALSE);
+					RenderEnableLight(i + 1, FALSE);
 				}
 			}
 		}
@@ -101,7 +101,7 @@ HRESULT __stdcall CDeviceLights::TransformLights(int index) {
 			D3DLIGHT8 * light = &g_lightTable[i].light;
 			if (light->Type == 1) {
 				TransformVertex(&light->Position.x, &light->Direction.x);
-				D3DDevice_SetLight(i + 1, light);
+				RenderSetLight(i + 1, light);
 			}
 		}
 		return 0;
@@ -110,7 +110,7 @@ HRESULT __stdcall CDeviceLights::TransformLights(int index) {
 		D3DLIGHT8 * light = &g_lightTable[index].light;
 		if (light->Type == 1) {
 			TransformVertex(&light->Position.x, &light->Direction.x);
-			return D3DDevice_SetLight(index + 1, light);
+			return RenderSetLight(index + 1, light);
 		}
 	}
 	return 0x80070057;
@@ -121,10 +121,10 @@ HRESULT __stdcall CDeviceLights::TransformLights(int index) {
 // Switches a light on or off (when it is not already).
 void __stdcall CDeviceLights::SetLightEnabled(UINT index, BOOL enable) {
 	if (enable) {
-		if (g_lightTable[index].enabled == 0 && D3DDevice_LightEnable(index + 1, TRUE) >= 0) {
+		if (g_lightTable[index].enabled == 0 && RenderEnableLight(index + 1, TRUE) >= 0) {
 			g_lightTable[index].enabled = 1;
 		}
-	} else if (g_lightTable[index].enabled != 0 && D3DDevice_LightEnable(index + 1, FALSE) >= 0) {
+	} else if (g_lightTable[index].enabled != 0 && RenderEnableLight(index + 1, FALSE) >= 0) {
 		g_lightTable[index].enabled = 0;
 	}
 }
@@ -184,10 +184,10 @@ int __stdcall CDeviceLights::UpdateLightsForSphere(D3DVECTOR4 * sphere) {
 	int count = 0;
 	for (LightSlot * slot = *list; slot != NULL; slot = *++list) {
 		if (IsSphereInLightRange(&slot->light, sphere)) {
-			D3DDevice_LightEnable(slot->index + 1, TRUE);
+			RenderEnableLight(slot->index + 1, TRUE);
 			count++;
 		} else {
-			D3DDevice_LightEnable(slot->index + 1, FALSE);
+			RenderEnableLight(slot->index + 1, FALSE);
 		}
 	}
 	return count;
@@ -199,7 +199,7 @@ int __stdcall CDeviceLights::UpdateLightsForSphere(D3DVECTOR4 * sphere) {
 int __stdcall CDeviceLights::EnableListedLights() {
 	LightSlot * * list = g_pointLightList;
 	for (LightSlot * slot = *list; slot != NULL; slot = *++list) {
-		D3DDevice_LightEnable(slot->index + 1, TRUE);
+		RenderEnableLight(slot->index + 1, TRUE);
 	}
 	*g_pointLightList = NULL;
 	return list - g_pointLightList;
@@ -279,12 +279,12 @@ HRESULT __stdcall CDeviceLights::SetLightFromDesc(UINT index, LightDesc * desc, 
 		light.Direction.z = desc->position.z;
 		light.Range = desc->range;
 		light.Falloff = 1.0f;
-		HRESULT hr = D3DDevice_SetLight(index + 1, &light);
+		HRESULT hr = RenderSetLight(index + 1, &light);
 		if (hr < 0) {
 			return hr;
 		}
 		g_lightTable[index].light = light;
-		if (D3DDevice_LightEnable(index + 1, enable) >= 0 && enable) {
+		if (RenderEnableLight(index + 1, enable) >= 0 && enable) {
 			g_lightTable[index].enabled = 1;
 			g_lightTable[index].index = index;
 		}
@@ -343,7 +343,7 @@ HRESULT __stdcall CDeviceLights::SetLightProperty(UINT index, UINT what, DWORD d
 		break;
 	}
 	}
-	return D3DDevice_SetLight(index + 1, light);
+	return RenderSetLight(index + 1, light);
 }
 
 // Address: 0x00153670
@@ -389,7 +389,7 @@ HRESULT __stdcall CMGameGL::CreateLights(UINT count, CDeviceLights * * out) {
 // Status: matching
 // Slot 0x0C: selects the pixel shader on the device.
 HRESULT __stdcall CPixelShader::SelectPixelShader() {
-	D3DDevice_SetPixelShader(this->handle);
+	RenderSetPixelProgram(this->handle);
 	return 0;
 }
 
@@ -397,14 +397,14 @@ HRESULT __stdcall CPixelShader::SelectPixelShader() {
 // Status: matching
 // Slot 0x10: deselects it.
 void __stdcall CPixelShader::DeselectPixelShader() {
-	D3DDevice_SetPixelShader(0);
+	RenderSetPixelProgram(0);
 }
 
 // Address: 0x00153790
 // Status: matching
 // Slot 0x14: sets pixel shader constants.
 HRESULT __stdcall CPixelShader::SetPixelShaderConstant(DWORD reg, void * data, DWORD count) {
-	D3DDevice_SetPixelShaderConstant(reg, data, count);
+	RenderSetPixelConstants(reg, data, count);
 	return 0;
 }
 
@@ -440,7 +440,7 @@ inline HRESULT CPixelShader::CreatePixelShader(DWORD * out, DWORD * data) {
 	if (data != NULL) {
 		DWORD handle = 0;
 		if (data[0] == 0x30425350) {
-			D3DDevice_CreatePixelShader((D3DPIXELSHADERDEF *)(data + 1), &handle);
+			handle = RenderCreatePixelProgram((D3DPIXELSHADERDEF *)(data + 1));
 			hr = 0;
 			*out = handle;
 		} else {
@@ -454,7 +454,7 @@ inline HRESULT CPixelShader::CreatePixelShader(DWORD * out, DWORD * data) {
 // Status: matching
 ULONG __stdcall CPixelShader::Release() {
 	if (--this->refCount == 0) {
-		D3DDevice_DeletePixelShader(this->handle);
+		RenderDeletePixelProgram(this->handle);
 		g_gameGL->RemoveResource(this);
 		delete this;
 		return 0;
@@ -735,7 +735,7 @@ HRESULT __stdcall CMGameGL::setViewport(D3DRECT * region) {
 		g_viewport.Height = this->viewportCorners.bottom - this->viewportCorners.top;
 	}
 	g_currentShader_MAYBE = 0;
-	D3DDevice_SetViewport(&g_viewport);
+	RenderSetViewport(&g_viewport);
 	return this->SetProjection(this->fieldOfView, this->nearZ, this->farZ);
 }
 
@@ -750,7 +750,7 @@ HRESULT CMGameGL::UpdateProjection() {
 	g_projectionBuffer._34 = this->halfFovTangent;
 	g_projectionBuffer._43 = this->depthBias - q * this->nearZ;
 	mCopy(&g_projectionMatrix, &g_projectionBuffer);
-	D3DDevice_SetTransform(D3DTS_PROJECTION, &g_projectionBuffer);
+	RenderSetTransform(D3DTS_PROJECTION, &g_projectionBuffer);
 	return 0;
 }
 
@@ -841,7 +841,7 @@ void CMGameGL::SetDefaultViewport(MGLCLASS * params) {
 	g_viewport.MaxZ = 1.0f;
 	this->depthBias = 0.0f;
 	this->pixelAspect = 1.0f;
-	D3DDevice_SetViewport(&g_viewport);
+	RenderSetViewport(&g_viewport);
 	this->SetProjection(0x4000, 0.5f, 500.0f);
 }
 
@@ -866,7 +866,7 @@ void __fastcall transpose(D3DMATRIX * mat) {
 // on request.
 UINT __stdcall CMGameGL::getTransform(UINT type, D3DMATRIX * out, BOOL transposed) {
 	if (type != 1) {
-		D3DDevice_GetTransform((D3DTRANSFORMSTATETYPE)type, out);
+		RenderGetTransform((D3DTRANSFORMSTATETYPE)type, out);
 	} else {
 		mCopy(out, &g_projectionMatrix);
 	}

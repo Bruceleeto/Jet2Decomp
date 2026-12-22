@@ -44,12 +44,12 @@ void CMGameGL::GetTransposedCurrentMatrix(float * out) {
 // Status: matching
 UINT __stdcall CMGameGL::setTransform(UINT type, D3DMATRIX * matrix) {
 	if (matrix == (D3DMATRIX *)-1) {
-		D3DDevice_SetTransform((D3DTRANSFORMSTATETYPE)type, (D3DMATRIX *)*this->m_lplpMMatrixCurrentMatrix);
+		RenderSetTransform((D3DTRANSFORMSTATETYPE)type, (D3DMATRIX *)*this->m_lplpMMatrixCurrentMatrix);
 		return 0;
 	}
 	if (matrix != NULL) {
 		if (type != 1) {
-			D3DDevice_SetTransform((D3DTRANSFORMSTATETYPE)type, matrix);
+			RenderSetTransform((D3DTRANSFORMSTATETYPE)type, matrix);
 			return 0;
 		}
 		g_projectionMatrix._11 = matrix->_11;
@@ -68,10 +68,10 @@ UINT __stdcall CMGameGL::setTransform(UINT type, D3DMATRIX * matrix) {
 		g_projectionMatrix._42 = matrix->_42;
 		g_projectionMatrix._43 = matrix->_43;
 		g_projectionMatrix._44 = matrix->_44;
-		D3DDevice_SetTransform(D3DTS_PROJECTION, matrix);
+		RenderSetTransform(D3DTS_PROJECTION, matrix);
 		return 0;
 	}
-	D3DDevice_SetTransform((D3DTRANSFORMSTATETYPE)type, &g_identityMatrix);
+	RenderSetTransform((D3DTRANSFORMSTATETYPE)type, &g_identityMatrix);
 	return 0;
 }
 
@@ -230,9 +230,9 @@ HRESULT CMGameGL::AllocTextureArrays(MGLCLASS * params, DWORD format) {
 // Address: 0x00154AE0
 // Status: matching
 void __fastcall unsetTexture(CMGameGL * self) {
-	D3DDevice_SetTexture(0, NULL);
-	D3DDevice_SetTexture(1, NULL);
-	D3DDevice_SetTexture(2, NULL);
+	RenderSetTexture(0, NULL);
+	RenderSetTexture(1, NULL);
+	RenderSetTexture(2, NULL);
 }
 
 // Address: 0x00154B00
@@ -249,9 +249,9 @@ BOOL CMGameGL::someTextureArrayItemIsVolumeTexture(UINT index) {
 // and a word) after the pointer resets: the evidence that 0x264F50..0x264F65 is one object.
 void CMGameGL::freeSomeTextureArray() {
 	if (g_someTextureArray != NULL) {
-		D3DDevice_SetTexture(0, NULL);
-		D3DDevice_SetTexture(1, NULL);
-		D3DDevice_SetTexture(2, NULL);
+		RenderSetTexture(0, NULL);
+		RenderSetTexture(1, NULL);
+		RenderSetTexture(2, NULL);
 		this->freeOneOrAllOfSomeTextureArray(-1);
 		VirtualFree(g_someTextureArray, 0, 0x8000);
 		g_someTextureArray = NULL;

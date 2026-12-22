@@ -61,6 +61,7 @@ ULONG __stdcall XInputGetState(void *, XINPUT_STATE * state) {
 			if (control.y) state->Gamepad.sThumbLY = control.y;
 		}
 	}
+	RendererPad(&state->Gamepad);
 	return ERROR_SUCCESS;
 }
 ULONG __stdcall XInputSetState(void *, XINPUT_FEEDBACK * feedback) {

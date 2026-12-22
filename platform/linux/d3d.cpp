@@ -1,5 +1,5 @@
-// Direct3D without a picture: textures, surfaces and buffers have their memory and their Xbox headers, states are kept
-// where the game reads them back, the vertical blank comes 60 times a second, and draws do nothing.
+// What MUSASHI still uses of Direct3D: textures, surfaces and buffers, with their memory and Xbox headers, the device's
+// capabilities, and a vertical blank 60 times a second. Everything that draws is a renderer's (src/MUSASHI/Renderer.hpp).
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <xtl.h>
 #include "../platform.h"
+#include "../texture.h"
+#include "../../src/MUSASHI/Renderer.hpp"
 
 // ---- resources ----
 // A header's Common: the reference count, the type, and whether Direct3D made it (then the last release frees it)
@@ -23,59 +25,6 @@ namespace {
 struct Resource : D3DSurface {   // as large as the largest of them
 	void * memory;
 	D3DResource * parent;        // the texture that a surface is a level of
-};
-
-UINT BitsPerPixel(DWORD format) {
-	switch (format) {
-	case 0x0C: return 4;                                                      // DXT1
-	case 0x00: case 0x01: case 0x0B: case 0x0E: case 0x0F: case 0x13: case 0x19: case 0x1B: case 0x1F: return 8;
-	case 0x06: case 0x07: case 0x12: case 0x1E: case 0x2A: case 0x2B: case 0x2E: case 0x2F: case 0x33:
-	case 0x3A: case 0x3B: case 0x3C: case 0x3F: case 0x40: case 0x41: return 32;
-	default: return 16;
-	}
-}
-bool IsCompressed(DWORD format) { return format == 0x0C || format == 0x0E || format == 0x0F; }
-bool IsLinear(DWORD format) {
-	return (format >= 0x10 && format <= 0x18) || (format >= 0x1B && format <= 0x25) || (format >= 0x2E && format <= 0x31)
-	    || format == 0x35 || format == 0x37 || (format >= 0x3D && format <= 0x41);
-}
-
-struct Layout {
-	DWORD format;
-	UINT width, height, depth, levels, pitch;   // pitch: of a linear one
-	bool linear, cube;
-	explicit Layout(const D3DPixelContainer * t) {
-		format = t->Format >> 8 & 0xFF;
-		linear = t->Size != 0;
-		cube = (t->Format & 4) != 0;
-		if (linear) {
-			width = (t->Size & 0xFFF) + 1;
-			height = (t->Size >> 12 & 0xFFF) + 1;
-			pitch = ((t->Size >> 24) + 1) * 64;
-			depth = levels = 1;
-		} else {
-			width = 1 << (t->Format >> 20 & 0xF);
-			height = 1 << (t->Format >> 24 & 0xF);
-			depth = 1 << (t->Format >> 28 & 0xF);
-			levels = std::max(t->Format >> 16 & 0xF, (DWORD)1);
-			pitch = 0;
-		}
-	}
-	UINT Width(UINT level) const { return std::max(width >> level, 1u); }
-	UINT Height(UINT level) const { return std::max(height >> level, 1u); }
-	UINT Depth(UINT level) const { return std::max(depth >> level, 1u); }
-	UINT Pitch(UINT level) const {
-		if (linear) return pitch;
-		if (IsCompressed(format)) return (Width(level) + 3) / 4 * (format == 0x0C ? 8 : 16);
-		return Width(level) * BitsPerPixel(format) / 8;
-	}
-	UINT Slice(UINT level) const { return Pitch(level) * (IsCompressed(format) ? (Height(level) + 3) / 4 : Height(level)); }
-	UINT Offset(UINT level) const {
-		UINT offset = 0;
-		for (UINT i = 0; i < level; i++) offset += Slice(i) * Depth(i);
-		return offset;
-	}
-	UINT Bytes() const { return cube ? (Offset(levels) + 127 & ~127) * 6 : Offset(levels); }
 };
 
 UINT Log2(UINT value) {
@@ -148,12 +97,9 @@ void LockLevel(D3DPixelContainer * t, UINT level, D3DLOCKED_RECT * locked, const
 // ---- the device ----
 
 Resource * s_back, * s_depth;
-D3DMATRIX s_transforms[10];
-D3DBaseTexture * s_textures[4];
 D3DTILE s_tiles[8];
 D3DGAMMARAMP s_gamma;
 D3DVBLANKCALLBACK volatile s_callback;
-DWORD s_shaders;
 
 const double REFRESH = 59.94;
 pthread_mutex_t s_blankLock = PTHREAD_MUTEX_INITIALIZER;
@@ -183,6 +129,7 @@ DWORD WaitBlank(DWORD last) {
 	pthread_mutex_unlock(&s_blankLock);
 	return now;
 }
+
 DWORD Now() {
 	pthread_mutex_lock(&s_blankLock);
 	DWORD now = s_blanks;
@@ -207,8 +154,7 @@ ULONG WINAPI D3DResource_Release(D3DResource * r) {
 	DWORD common = __sync_sub_and_fetch(&r->Common, 1);
 	if (common & COMMON_COUNT) return common & COMMON_COUNT;
 	if (common & COMMON_CREATED) {
-		for (int i = 0; i < 4; i++)
-			if (s_textures[i] == r) s_textures[i] = NULL;
+		if ((common & COMMON_TYPE) == COMMON_TEXTURE) RenderTextureFreed((D3DTexture *)r);
 		D3DResource * parent = ((Resource *)r)->parent;
 		free(((Resource *)r)->memory);
 		free(r);
@@ -273,9 +219,11 @@ void WINAPI D3DSurface_GetDesc(D3DSurface * surface, D3DSURFACE_DESC * desc) { D
 void WINAPI D3DTexture_GetLevelDesc(D3DTexture * texture, UINT level, D3DSURFACE_DESC * desc) { Describe(texture, level, desc); }
 void WINAPI D3DSurface_LockRect(D3DSurface * surface, D3DLOCKED_RECT * locked, const RECT * rect, DWORD) { LockLevel(surface, 0, locked, rect); }
 void WINAPI D3DTexture_LockRect(D3DTexture * texture, UINT level, D3DLOCKED_RECT * locked, const RECT * rect, DWORD) {
+	RenderTextureChanged(texture);
 	LockLevel(texture, level, locked, rect);
 }
 void WINAPI D3DVolumeTexture_LockBox(D3DVolumeTexture * texture, UINT level, D3DLOCKED_BOX * locked, const D3DBOX *, DWORD) {
+	RenderTextureChanged((D3DTexture *)(D3DPixelContainer *)texture);
 	Layout layout(texture);
 	locked->RowPitch = layout.Pitch(level);
 	locked->SlicePitch = layout.Slice(level);
@@ -350,11 +298,6 @@ HRESULT WINAPI D3DDevice_Reset(D3DPRESENT_PARAMETERS * pp) {
 ULONG WINAPI D3DDevice_AddRef() { return 2; }
 ULONG WINAPI D3DDevice_Release() { return 0; }
 
-DWORD WINAPI D3DDevice_Swap(DWORD flags) {
-	if (flags == 2) return 0;   // D3DSWAP_COPY alone: the swap that ends the frame follows
-	s_shownAt = WaitBlank(s_shownAt);
-	return ++s_swaps;
-}
 void WINAPI D3DDevice_BlockUntilVerticalBlank() { WaitBlank(Now()); }
 void WINAPI D3DDevice_SetVerticalBlankCallback(D3DVBLANKCALLBACK callback) { s_callback = callback; }
 void WINAPI D3DDevice_GetRasterStatus(D3DRASTER_STATUS * status) {
@@ -378,121 +321,11 @@ void WINAPI D3DDevice_SetTile(DWORD index, const D3DTILE * tile) {
 	if (tile) s_tiles[index & 7] = *tile;
 	else memset(&s_tiles[index & 7], 0, sizeof *tile);
 }
-void WINAPI D3DDevice_GetTransform(DWORD state, D3DMATRIX * matrix) {
-	if (state < 10) *matrix = s_transforms[state];
-}
-void WINAPI D3DDevice_SetTransform(DWORD state, const D3DMATRIX * matrix) {
-	if (state < 10) s_transforms[state] = *matrix;
-}
-void WINAPI D3DDevice_GetTexture2(DWORD stage, D3DBaseTexture ** out) {
-	*out = s_textures[stage & 3];
-	if (*out) D3DResource_AddRef(*out);
-}
-void WINAPI D3DDevice_SetTexture(DWORD stage, D3DBaseTexture * texture) { s_textures[stage & 3] = texture; }
-// A shader's handle is odd, to tell it from a vertex format
-HRESULT WINAPI D3DDevice_CreateVertexShader(const DWORD *, const DWORD *, DWORD * handle, DWORD) {
-	*handle = 0x10001 + 16 * s_shaders++;
-	return S_OK;
-}
-HRESULT WINAPI D3DDevice_CreatePixelShader(const D3DPIXELSHADERDEF *, DWORD * handle) {
-	*handle = 0x10000 + 16 * s_shaders++;
-	return S_OK;
-}
-void WINAPI D3DDevice_DeletePixelShader(DWORD) {}
-void WINAPI D3DDevice_DeleteVertexShader(DWORD) {}
-
-void WINAPI D3DDevice_Begin(DWORD) {}
-void WINAPI D3DDevice_End() {}
-void WINAPI D3DDevice_Clear(DWORD, const D3DRECT *, DWORD, DWORD, float, DWORD) {}
-void WINAPI D3DDevice_CopyRects(D3DSurface *, const RECT *, UINT, D3DSurface *, const POINT *) {}
-void WINAPI D3DDevice_DrawIndexedVertices(DWORD, UINT, const WORD *) {}
-void WINAPI D3DDevice_DrawIndexedVerticesUP(DWORD, UINT, const void *, const void *, UINT) {}
-void WINAPI D3DDevice_DrawVertices(DWORD, UINT, UINT) {}
-void WINAPI D3DDevice_DrawVerticesUP(DWORD, UINT, const void *, UINT) {}
-void WINAPI D3DDevice_SetIndices(D3DIndexBuffer * indices, UINT) { D3D__IndexData = indices ? (WORD *)indices->Data : NULL; }
-void WINAPI D3DDevice_SetStreamSource(UINT, D3DResource *, UINT) {}
-void WINAPI D3DDevice_SetRenderTarget(D3DSurface *, D3DSurface *) {}
-void WINAPI D3DDevice_SetViewport(const D3DVIEWPORT8 *) {}
-void WINAPI D3DDevice_SetMaterial(const D3DMATERIAL8 *) {}
-HRESULT WINAPI D3DDevice_SetLight(DWORD, const D3DLIGHT8 *) { return S_OK; }
-HRESULT WINAPI D3DDevice_LightEnable(DWORD, BOOL) { return S_OK; }
-void WINAPI D3DDevice_SetPixelShader(DWORD) {}
-void WINAPI D3DDevice_SetPixelShaderConstant(DWORD, const void *, DWORD) {}
-void WINAPI D3DDevice_SetVertexShader(DWORD) {}
-void WINAPI D3DDevice_SetVertexShaderConstant(INT, const void *, DWORD) {}
-void WINAPI D3DDevice_SetShaderConstantMode(DWORD) {}
-void WINAPI D3DDevice_SetVertexData2f(INT, FLOAT, FLOAT) {}
-void WINAPI D3DDevice_SetVertexData4f(INT, FLOAT, FLOAT, FLOAT, FLOAT) {}
-
-// ---- states: the game reads these arrays ----
-
-DWORD D3D__RenderState[D3DRS_MAX];
-DWORD D3D__TextureState[4][32];
-DWORD D3D__DirtyFlags;
-WORD * D3D__IndexData;
-
-void WINAPI D3DDevice_SetRenderState_Simple(DWORD, DWORD) {}
-#define STATE(name, index) void WINAPI D3DDevice_SetRenderState_##name(DWORD value) { D3D__RenderState[D3DRS_##index] = value; }
-STATE(BackFillMode, BACKFILLMODE)
-STATE(CullMode, CULLMODE)
-STATE(DoNotCullUncompressed, DONOTCULLUNCOMPRESSED)
-STATE(Dxt1NoiseEnable, DXT1NOISEENABLE)
-STATE(EdgeAntiAlias, EDGEANTIALIAS)
-STATE(FillMode, FILLMODE)
-STATE(FogColor, FOGCOLOR)
-STATE(FrontFace, FRONTFACE)
-STATE(LineWidth, LINEWIDTH)
-STATE(LogicOp, LOGICOP)
-STATE(MultiSampleAntiAlias, MULTISAMPLEANTIALIAS)
-STATE(MultiSampleMask, MULTISAMPLEMASK)
-STATE(MultiSampleMode, MULTISAMPLEMODE)
-STATE(MultiSampleRenderTargetMode, MULTISAMPLERENDERTARGETMODE)
-STATE(NormalizeNormals, NORMALIZENORMALS)
-STATE(OcclusionCullEnable, OCCLUSIONCULLENABLE)
-STATE(PSTextureModes, PSTEXTUREMODES)
-STATE(RopZCmpAlwaysRead, ROPZCMPALWAYSREAD)
-STATE(RopZRead, ROPZREAD)
-STATE(ShadowFunc, SHADOWFUNC)
-STATE(StencilCullEnable, STENCILCULLENABLE)
-STATE(StencilEnable, STENCILENABLE)
-STATE(StencilFail, STENCILFAIL)
-STATE(TextureFactor, TEXTUREFACTOR)
-STATE(TwoSidedLighting, TWOSIDEDLIGHTING)
-STATE(VertexBlend, VERTEXBLEND)
-STATE(YuvEnable, YUVENABLE)
-STATE(ZBias, ZBIAS)
-STATE(ZEnable, ZENABLE)
-void WINAPI D3DDevice_SetTextureState_TexCoordIndex(DWORD stage, DWORD value) { D3D__TextureState[stage][D3DTSS_TEXCOORDINDEX] = value; }
-void WINAPI D3DDevice_SetTextureState_BorderColor(DWORD stage, DWORD value) { D3D__TextureState[stage][D3DTSS_BORDERCOLOR] = value; }
-void WINAPI D3DDevice_SetTextureState_ColorKeyColor(DWORD stage, DWORD value) { D3D__TextureState[stage][D3DTSS_COLORKEYCOLOR] = value; }
-void WINAPI D3DDevice_SetTextureState_BumpEnv(DWORD stage, DWORD type, DWORD value) { D3D__TextureState[stage][type] = value; }
-
-// The Xbox headers' tables (src/XDK/D3D/data_001C4160.cpp): a simple state's GPU command, and what a deferred one
-// makes dirty
-extern const DWORD D3DSIMPLERENDERSTATEENCODE[82] = {
-	0x40260, 0x40264, 0x40268, 0x4026c, 0x40270, 0x40274, 0x40278, 0x4027c,
-	0x40288, 0x4028c, 0x40a60, 0x40a64, 0x40a68, 0x40a6c, 0x40a70, 0x40a74,
-	0x40a78, 0x40a7c, 0x40a80, 0x40a84, 0x40a88, 0x40a8c, 0x40a90, 0x40a94,
-	0x40a98, 0x40a9c, 0x40aa0, 0x40aa4, 0x40aa8, 0x40aac, 0x40ab0, 0x40ab4,
-	0x40ab8, 0x40abc, 0x40ac0, 0x40ac4, 0x40ac8, 0x40acc, 0x40ad0, 0x40ad4,
-	0x40ad8, 0x40adc, 0x417f8, 0x41e20, 0x41e24, 0x41e40, 0x41e44, 0x41e48,
-	0x41e4c, 0x41e50, 0x41e54, 0x41e58, 0x41e5c, 0x41e60, 0x41d90, 0x41e74,
-	0x41e78, 0x40354, 0x4033c, 0x40304, 0x40300, 0x40340, 0x40344, 0x40348,
-	0x4035c, 0x40310, 0x4037c, 0x40358, 0x40374, 0x40378, 0x40364, 0x40368,
-	0x4036c, 0x40360, 0x40350, 0x4034c, 0x409f8, 0x40384, 0x40388, 0x40330,
-	0x40334, 0x40338
-};
-extern const DWORD D3DDIRTYFROMRENDERSTATE[36] = {
-	0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0xf, 0xf,
-	0xf, 0xf, 0x1200, 0x3000, 0x1000, 0x1000, 0x1000, 0x1000,
-	0x1000, 0x1000, 0x1000, 0x1000, 0x1000, 0x1000, 0x1000, 0x1000,
-	0x100, 0x100, 0x900, 0x100, 0x100, 0x100, 0x100, 0x100,
-	0, 0, 0, 0
-};
-extern const DWORD D3DDIRTYFROMTEXTURESTATE[22] = {
-	0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf, 0xf,
-	0xf, 0xf, 0xf, 0xf, 0x480f, 0x800, 0x800, 0x800,
-	0x800, 0x800, 0x800, 0x800, 0x800, 0x400
-};
+void WINAPI D3DDevice_CopyRects(D3DSurface *, const RECT *, UINT, D3DSurface *, const POINT *) {}   // no caller in the game
 
 }  // extern "C"
+
+void PlatformEndFrame() {
+	s_shownAt = WaitBlank(s_shownAt);
+	s_swaps++;
+}

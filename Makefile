@@ -6,12 +6,14 @@
 #   make -k -j8 check   errors only, without generating code
 #   make report       the errors of the last run, counted by message
 #   make clean
+# RENDERER=null builds build/jsrf-null, which draws nothing and opens no window
 
 CROSS ?=
 CC    := $(CROSS)gcc
 CXX   := $(CROSS)g++
 BUILD ?= build
 OPT   ?= -O1
+RENDERER ?= null
 
 # fold* and unwind_* only reproduce the original link (docs/layout.md); aliases and assembly are not GCC's.
 sources = $(shell find $(1) -type f \( -name '*.c' -o -name '*.cpp' \) ! -name 'fold*' ! -name 'unwind_*' | sort)
@@ -30,10 +32,11 @@ SOURCES   := $(GAME) $(MUSASHI) $(CRI)
 OBJS      := $(call obj,$(filter $(SOURCES),$(ORDER)) $(filter-out $(ORDER),$(SOURCES)))
 
 # What stands in for the Xbox: src/XDK is never built. merged.cpp and cri_data.c are the game's own, in GCC's terms.
-PLATFORM   := $(wildcard platform/linux/*.cpp platform/null/*.cpp)
+PLATFORM   := $(wildcard platform/linux/*.cpp platform/$(RENDERER)/*.cpp) platform/sound/null.cpp
 PLATFORM_O := $(call obj,$(PLATFORM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)
-TARGET     := $(BUILD)/jsrf
+TARGET     := $(BUILD)/jsrf$(if $(filter null,$(RENDERER)),-null)
+LIBS       := $(if $(filter gl,$(RENDERER)),-lSDL2 -lGL) -lm -lpthread
 
 # The code was written for VC7: integers wrap, memory is read through other types, null is tested after use, and
 # wchar_t has 16 bits.
@@ -50,13 +53,16 @@ $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
 $(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17
 
+# Every vertex goes through these on the CPU.
+$(BUILD)/platform/gl/%.o: OPT := -O3 -msse2
+
 .PHONY: all objects check report clean
 all: $(TARGET)
 objects: $(OBJS) $(PLATFORM_O) $(MERGED_O)
 
 $(TARGET): $(OBJS) $(PLATFORM_O) $(MERGED_O) platform/merged.ld
 	@echo LD $@
-	@$(CXX) -m32 -no-pie -g -o $@ $^ -lm -lpthread
+	@$(CXX) -m32 -no-pie -g -o $@ $(filter %.o %.ld,$^) $(LIBS)
 
 $(BUILD)/%.c.o: %.c
 	@mkdir -p $(@D)
