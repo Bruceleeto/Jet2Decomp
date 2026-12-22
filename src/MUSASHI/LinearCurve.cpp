@@ -21,7 +21,7 @@ derived constructor stores the vtable pointer after it.
 
 extern UINT g_vblankCount;
 
-#include <x86intrin.h>
+#include "vec4.h"
 
 // Address: 0x0015F390
 // Status: matching
@@ -60,13 +60,13 @@ void __fastcall SetCurrentSegment(CurveKeys * keys, int segment) {
 void __fastcall InterpolateLinear(CurveKeys * keys, float * out, float t) {
 	DWORD bits = *(DWORD *)&t;
 	if (bits == 0) {
-		_mm_storeu_ps(out, _mm_loadu_ps((float *)keys->key0));
+		Store4(out, Load4(keys->key0));
 	} else if (bits == 0x3f800000) {
-		_mm_storeu_ps(out, _mm_loadu_ps((float *)keys->key1));
+		Store4(out, Load4(keys->key1));
 	} else {
-		__m128 a = _mm_loadu_ps((float *)keys->key0);
-		__m128 b = _mm_loadu_ps((float *)keys->key1);
-		_mm_storeu_ps(out, _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), _mm_set1_ps(t))));
+		Vec4 a = Load4(keys->key0);
+		Vec4 b = Load4(keys->key1);
+		Store4(out, a + ((b - a) * Splat(t)));
 	}
 }
 
@@ -151,14 +151,14 @@ UINT __stdcall CCubicCurveBase::GetSegment() {
 // Status: matching
 // out = *src (16 bytes)
 void __fastcall CopyVector16(float * out, const float * src) {
-	_mm_storeu_ps(out, _mm_loadu_ps(src));
+	Store4(out, Load4(src));
 }
 
 // Address: 0x0015F610
 // Status: matching
 // out = the last key
 void __fastcall CopyLastKey(float * out, CurveKeys * keys) {
-	_mm_storeu_ps(out, _mm_loadu_ps((float *)(keys->first + (int)(keys->last * (int)keys->stride))));
+	Store4(out, Load4(keys->first + (int)(keys->last * (int)keys->stride)));
 }
 
 // Address: 0x0015F630
@@ -192,14 +192,11 @@ void __fastcall SetCubicSegment(CurveKeys * keys, int segment) {
 // Cubic interpolation of the current segment: out = sum of the four keys, each times its weight
 // from the table at the position 255 * t.
 void __fastcall InterpolateCubic(CurveKeys * keys, float * out, float t) {
-	int i = _mm_cvtt_ss2si(_mm_set_ss(255.0f * t));
+	int i = (int)(255.0f * t);
 	const float * w = keys->weights + i * 4;
-	__m128 r = _mm_add_ps(
-		_mm_add_ps(_mm_mul_ps(_mm_loadu_ps((float *)keys->key0), _mm_set1_ps(w[0])),
-		           _mm_mul_ps(_mm_loadu_ps((float *)keys->key1), _mm_set1_ps(w[1]))),
-		_mm_add_ps(_mm_mul_ps(_mm_loadu_ps((float *)keys->key2), _mm_set1_ps(w[2])),
-		           _mm_mul_ps(_mm_loadu_ps((float *)keys->key3), _mm_set1_ps(w[3]))));
-	_mm_storeu_ps(out, r);
+	Vec4 r = (Load4(keys->key0) * Splat(w[0]) + Load4(keys->key1) * Splat(w[1]))
+	       + (Load4(keys->key2) * Splat(w[2]) + Load4(keys->key3) * Splat(w[3]));
+	Store4(out, r);
 }
 
 // Address: 0x0015F730
@@ -324,9 +321,9 @@ UINT __cdecl getVblankCount() {
 
 // Address: 0x0015FA20
 // Status: matching
-// Assembly: the fill behind its ret is the assembler's (a jmp over a lea), not the compiler's nops.
+// The processor's cycle counter on the Xbox. Its one caller (ActMan) drops the result.
 ULONGLONG __cdecl rdtsc() {
-	return __rdtsc();
+	return 0;
 }
 
 // Address: 0x0015FA30

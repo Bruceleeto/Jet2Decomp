@@ -15,56 +15,32 @@ tested once with `test eax, eax`.
 #include "CDrawBuffer.hpp"
 
 void CopyRows(void * dest, const void * source, UINT rows, int stride);
-#include <x86intrin.h>
+#include "vec4.h"
 
-#define LOADL(x, p) x = _mm_loadl_pi(x, (const __m64 *)(p))
-#define LOADH(x, p) x = _mm_loadh_pi(x, (const __m64 *)(p))
-#define STOREL(p, x) _mm_storel_pi((__m64 *)(p), x)
-#define STOREH(p, x) _mm_storeh_pi((__m64 *)(p), x)
-#define STORE(p, x) _mm_storeu_ps((float *)(p), x)
-
-// (0, 0, u, v): the texture coordinates in the upper half, under the vertex's first two floats
-static inline __m128 UV(float u, float v) {
-	__m128 x = _mm_unpacklo_ps(_mm_set_ss(u), _mm_set_ss(v));
-	return _mm_shuffle_ps(x, x, 0x4e);
+// A source vertex is six floats, a written one eight: the source's first two, the texture coordinates, the other four.
+// The source's floats keep their order but for the corners below.
+static inline void Vertex(float * d, const float * s, float u, float v) {
+	Store4(d, MakeVec4(s[0], s[1], u, v));
+	Store4(d + 4, Load4(s + 2));
 }
 
-// One vertex: the first two floats of the source and (u, v) of x0, then the source's other four.
-static inline void Vertex(BYTE * d, const BYTE * s, __m128 & x0, __m128 & x1) {
-	LOADL(x0, s);
-	LOADL(x1, s + 8);
-	LOADH(x1, s + 0x10);
-	STORE(d, x0);
-	STORE(d + 0x10, x1);
+// The four vertices of a quad given by two opposite corners: the first corner, two made of both, the second. The second
+// vertex has s[9] where s[5] would be expected, as in the original.
+static inline void CornerQuad(float * d, const float * s, float u, float v) {
+	Vertex(d, s, u, v);
+	Store4(d + 8, MakeVec4(s[6], s[1], u, v));
+	Store4(d + 12, MakeVec4(s[2], s[3], s[10], s[9]));
+	Store4(d + 16, MakeVec4(s[0], s[7], u, v));
+	Store4(d + 20, MakeVec4(s[8], s[9], s[4], s[11]));
+	Vertex(d + 24, s + 6, u, v);
 }
 
-// The four vertices of a quad given by two corners (BuildCornerQuad's shuffles; x0 keeps (u, v) above).
-static inline void CornerQuad(BYTE * d, const BYTE * s, __m128 & x0) {
-	__m128 x1 = _mm_setzero_ps(), x3 = _mm_setzero_ps();
-	LOADL(x0, s);
-	LOADL(x1, s + 8);
-	LOADH(x1, s + 0x10);
-	STORE(d, x0);
-	STORE(d + 0x10, x1);
-	__m128 x2 = x0;
-	LOADL(x2, s + 0x18);
-	LOADL(x3, s + 0x20);
-	LOADH(x3, s + 0x28);
-	STORE(d + 0x60, x2);
-	STORE(d + 0x70, x3);
-	__m128 x4 = x0, x5 = x1, x6 = x3;
-	x4 = _mm_shuffle_ps(x4, x2, 0x44);
-	x1 = _mm_shuffle_ps(x1, x3, 0xee);
-	x4 = _mm_shuffle_ps(x4, x4, 0x6c);
-	x1 = _mm_shuffle_ps(x1, x3, 0x6c);
-	STOREH(d + 0x20, x4);
-	STOREH(d + 0x28, x0);
-	STOREL(d + 0x30, x5);
-	STOREH(d + 0x38, x1);
-	STOREL(d + 0x40, x4);
-	STOREH(d + 0x48, x0);
-	STOREL(d + 0x50, x6);
-	STOREL(d + 0x58, x1);
+// Three vertices, the third one stored twice
+static inline void TriangleQuad(float * d, const float * s, float u, float v) {
+	Vertex(d, s, u, v);
+	Vertex(d + 8, s + 6, u, v);
+	Vertex(d + 16, s + 12, u, v);
+	Vertex(d + 24, s + 12, u, v);
 }
 
 static inline void * AllocateZeroed(UINT size) {
@@ -218,9 +194,9 @@ void __stdcall CDrawFactory::Shutdown() {
 void __fastcall CopyGlyphColours(float * dest, const BYTE * indices, const float * table, int stride) {
 	BYTE * d = (BYTE *)dest;
 	for (int row = 0x18; row != 0; row--) {
-		STORE(d, _mm_loadu_ps(table + indices[0] * 4));
-		STORE(d + 0x10, _mm_loadu_ps(table + indices[1] * 4));
-		STORE(d + 0x20, _mm_loadu_ps(table + indices[2] * 4));
+		Store4(d, Load4(table + indices[0] * 4));
+		Store4(d + 0x10, Load4(table + indices[1] * 4));
+		Store4(d + 0x20, Load4(table + indices[2] * 4));
 		indices += 3;
 		d += stride;
 	}
@@ -296,18 +272,14 @@ void __stdcall CQuad::DrawString(int x, int y, const WORD * text) {
 // first two floats of a vertex, then the texture coordinates (u, v), then the other four. u advances
 // by du per quad. Hand written SSE (asm).
 void __fastcall BuildQuads(float * dest, const float * source, float u, float v, int count, float du) {
-	__m128 step = _mm_setr_ps(0.0f, 0.0f, du, 0.0f);
-	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
-	BYTE * d = (BYTE *)dest;
-	const BYTE * s = (const BYTE *)source;
 	do {
-		Vertex(d, s, x0, x1);
-		Vertex(d + 0x20, s + 0x18, x0, x1);
-		Vertex(d + 0x40, s + 0x30, x0, x1);
-		Vertex(d + 0x60, s + 0x48, x0, x1);
-		x0 = _mm_add_ps(x0, step);
-		s += 0x60;
-		d += 0x80;
+		Vertex(dest, source, u, v);
+		Vertex(dest + 8, source + 6, u, v);
+		Vertex(dest + 16, source + 12, u, v);
+		Vertex(dest + 24, source + 18, u, v);
+		u += du;
+		source += 24;
+		dest += 32;
 	} while (--count);
 }
 
@@ -316,15 +288,11 @@ void __fastcall BuildQuads(float * dest, const float * source, float u, float v,
 // Like BuildQuads for quads given by two corners (12 floats): the other two vertices are built
 // from them. Hand written SSE (asm).
 void __fastcall BuildCornerQuads(float * dest, const float * source, float u, float v, int count, float du) {
-	__m128 step = _mm_setr_ps(0.0f, 0.0f, du, 0.0f);
-	__m128 x0 = UV(u, v);
-	BYTE * d = (BYTE *)dest;
-	const BYTE * s = (const BYTE *)source;
 	do {
-		CornerQuad(d, s, x0);
-		x0 = _mm_add_ps(x0, step);
-		s += 0x30;
-		d += 0x80;
+		CornerQuad(dest, source, u, v);
+		u += du;
+		source += 12;
+		dest += 32;
 	} while (--count);
 }
 
@@ -333,19 +301,11 @@ void __fastcall BuildCornerQuads(float * dest, const float * source, float u, fl
 // Like BuildQuads for triangles given by three vertices (18 floats): the fourth vertex repeats
 // the third. Hand written SSE (asm).
 void __fastcall BuildTriangleQuads(float * dest, const float * source, float u, float v, int count, float du) {
-	__m128 step = _mm_setr_ps(0.0f, 0.0f, du, 0.0f);
-	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
-	BYTE * d = (BYTE *)dest;
-	const BYTE * s = (const BYTE *)source;
 	do {
-		Vertex(d, s, x0, x1);
-		Vertex(d + 0x20, s + 0x18, x0, x1);
-		Vertex(d + 0x40, s + 0x30, x0, x1);
-		STORE(d + 0x60, x0);
-		STORE(d + 0x70, x1);
-		x0 = _mm_add_ps(x0, step);
-		s += 0x48;
-		d += 0x80;
+		TriangleQuad(dest, source, u, v);
+		u += du;
+		source += 18;
+		dest += 32;
 	} while (--count);
 }
 
@@ -400,47 +360,33 @@ void __stdcall CQuadBatch::DrawQuads(int quads) {
 // Status: matching
 // One quad of BuildQuads. Hand written SSE (asm).
 void __fastcall BuildQuad(float * dest, const float * source, float u, float v) {
-	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
-	BYTE * d = (BYTE *)dest;
-	const BYTE * s = (const BYTE *)source;
-	Vertex(d, s, x0, x1);
-	Vertex(d + 0x20, s + 0x18, x0, x1);
-	Vertex(d + 0x40, s + 0x30, x0, x1);
-	Vertex(d + 0x60, s + 0x48, x0, x1);
+	Vertex(dest, source, u, v);
+	Vertex(dest + 8, source + 6, u, v);
+	Vertex(dest + 16, source + 12, u, v);
+	Vertex(dest + 24, source + 18, u, v);
 }
 
 // Address: 0x0015A720
 // Status: matching
 // One quad of BuildCornerQuads. Hand written SSE (asm).
 void __fastcall BuildCornerQuad(float * dest, const float * source, float u, float v) {
-	__m128 x0 = UV(u, v);
-	CornerQuad((BYTE *)dest, (const BYTE *)source, x0);
+	CornerQuad(dest, source, u, v);
 }
 
 // Address: 0x0015A7B0
 // Status: matching
 // The first three vertices of BuildQuads for one quad (a triangle). Hand written SSE (asm).
 void __fastcall BuildTriangle(float * dest, const float * source, float u, float v) {
-	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
-	BYTE * d = (BYTE *)dest;
-	const BYTE * s = (const BYTE *)source;
-	Vertex(d, s, x0, x1);
-	Vertex(d + 0x20, s + 0x18, x0, x1);
-	Vertex(d + 0x40, s + 0x30, x0, x1);
+	Vertex(dest, source, u, v);
+	Vertex(dest + 8, source + 6, u, v);
+	Vertex(dest + 16, source + 12, u, v);
 }
 
 // Address: 0x0015A810
 // Status: matching
 // One quad of BuildTriangleQuads (the third vertex given once, stored twice). Hand written SSE (asm).
 void __fastcall BuildTriangleQuad(float * dest, const float * source, float u, float v) {
-	__m128 x0 = UV(u, v), x1 = _mm_setzero_ps();
-	BYTE * d = (BYTE *)dest;
-	const BYTE * s = (const BYTE *)source;
-	Vertex(d, s, x0, x1);
-	Vertex(d + 0x20, s + 0x18, x0, x1);
-	Vertex(d + 0x40, s + 0x30, x0, x1);
-	STORE(d + 0x60, x0);
-	STORE(d + 0x70, x1);
+	TriangleQuad(dest, source, u, v);
 }
 
 // Moves the batch on to the next quad (0x80 bytes further, the texture coordinate one step on).

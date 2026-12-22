@@ -49,11 +49,10 @@ DWORD g_scratchDword_MAYBE = 0;
 float g_scratchFloat = 0;
 
 #include <math.h>
-#include <xmmintrin.h>
 #include "piii.h"
 
 // sqrtss
-static inline float CpSqrt(float x) { return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); }
+static inline float CpSqrt(float x) { return sqrtf(x); }
 
 // (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2], as the assembly sums its three products
 static inline float CpDot(const float * a, const float * b) {

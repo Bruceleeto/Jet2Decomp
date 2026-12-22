@@ -79,13 +79,12 @@ float g_floatResults[8] = { 0 };
 // Address: 0x00264BD4
 unsigned int g_scratchState_MAYBE = 0;
 
-#include <x86intrin.h>
 #include "piii.h"
+#include "vec4.h"
 #include <math.h>
 
 static inline float Rsqrt(float x) { return ReciprocalSqrt(x); }
 static inline float Rcp(float x) { return Reciprocal(x); }
-static inline int RoundSS(float x) { return _mm_cvtss_si32(_mm_set_ss(x)); }
 static inline float Result(float x) { g_floatResults[0] = x; return x; }
 
 // The x87's fistp rounds to the nearest, the even of two
@@ -223,13 +222,13 @@ float __fastcall Tan(int x) {
 // Address: 0x0014C690
 // Status: matching
 int __cdecl rint(float x) {
-	return RoundSS(x);
+	return RoundToInt(x);
 }
 
 // Address: 0x0014C6A0
 // Status: matching
 int __cdecl tint(float x) {
-	return _mm_cvtt_ss2si(_mm_set_ss(x));
+	return (int)x;
 }
 
 // Address: 0x0014C6B0
@@ -430,9 +429,9 @@ float __fastcall DistanceSquaredXZ(D3DVECTOR * u, D3DVECTOR * v) {
 int __fastcall LerpColour(int a, int b, float t) {
 	int r = a & 0xff0000, g = a & 0xff00, bl = a & 0xff;
 	int dr = (b & 0xff0000) - r, dg = (b & 0xff00) - g, db = (b & 0xff) - bl;
-	r += RoundSS((float)dr * t);
-	g += RoundSS((float)dg * t);
-	bl += RoundSS((float)db * t);
+	r += RoundToInt((float)dr * t);
+	g += RoundToInt((float)dg * t);
+	bl += RoundToInt((float)db * t);
 	return (r & 0xff0000) | (g & 0xff00) | (bl & 0xff);
 }
 
@@ -457,13 +456,14 @@ int __fastcall ClampUnsigned(int x, int y, int z) {
 // Address: 0x0014CCA0
 // Status: matching
 float __cdecl FSat(float x, float min, float max) {
-	return Result(_mm_cvtss_f32(_mm_min_ss(_mm_max_ss(_mm_set_ss(x), _mm_set_ss(min)), _mm_set_ss(max))));
+	x = x > min ? x : min;
+	return Result(x < max ? x : max);
 }
 
 // Address: 0x0014CCD0
 // Status: matching
 int __cdecl DegreesToAngle(float degrees) {
-	return RoundSS(degrees * g_degreesToAngle);
+	return RoundToInt(degrees * g_degreesToAngle);
 }
 
 // Address: 0x0014CCF0

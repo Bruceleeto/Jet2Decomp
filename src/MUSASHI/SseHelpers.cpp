@@ -8,7 +8,6 @@ which this compiler cannot produce). See SseHelpers.hpp.
 #include "fold_SseHelpers.h"
 #include "SseHelpers.hpp"
 
-#include <x86intrin.h>
 #include "piii.h"
 #include <math.h>
 

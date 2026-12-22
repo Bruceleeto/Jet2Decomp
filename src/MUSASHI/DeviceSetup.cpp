@@ -2,7 +2,6 @@
 */
 #include "GraphicsInitialize.hpp"
 
-#include <x86intrin.h>
 #include "piii.h"
 
 // Address: 0x00156120

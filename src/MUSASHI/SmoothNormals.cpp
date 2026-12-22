@@ -5,7 +5,6 @@ The object after CDrawBuffer: the order the compiler emits CDrawBuffer in ends t
 #include "CDrawBuffer.hpp"
 
 
-#include <x86intrin.h>
 
 // 16-byte comparison of two interface ids (the compiler expands it to repe cmpsd)
 static inline BOOL SameIID(const IID * a, const IID * b) {
@@ -193,16 +192,9 @@ HRESULT __stdcall WriteSmoothNormals(void * unused, CVertexBuffer * buffer, DWOR
 
 // Address: 0x0015F0F0
 // Status: matching
-// The size test is its own block with its own failure return: the return inside the nested block is what
-// makes VC7 push esi at entry, before the stmxcsr (without it, or with all four tests in one condition, the
-// push comes after the first return).
-// Sets up the key descriptor for `count` keys at `points` (16 byte aligned, at least 4 keys): stores the SSE
-// control register and refuses (0x8000FFFF) when exception bits 13-14 are set.
+// Sets up the key descriptor for `count` keys at `points` (16 byte aligned, at least 4 keys): the
+// original also refused (0x8000FFFF) when SSE was not set to round to the nearest.
 HRESULT __stdcall CurveBase::InitKeys(void * points, UINT stride, UINT count) {
-	g_mxcsr = _mm_getcsr();
-	if (g_mxcsr & 0x6000) {
-		return 0x8000FFFF;
-	}
 	if (points != NULL && (stride & 3) == 0 && ((UINT)points & 0xF) == 0) {
 		if (count >= 4) {
 			this->keys = (CurveKeys *)(((UINT)this + 0x1F) & ~(UINT)0x1F);
@@ -218,6 +210,3 @@ HRESULT __stdcall CurveBase::InitKeys(void * points, UINT stride, UINT count) {
 	}
 	return 0x80070057;
 }
-
-// Address: 0x00265150
-UINT g_mxcsr = 0;

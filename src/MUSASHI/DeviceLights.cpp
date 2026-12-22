@@ -5,7 +5,6 @@ The object after MGameGL: the order the compiler emits MGameGL in ends there.
 #include "fold_DeviceLights.h"
 #include "MGameGL.hpp"
 
-#include <x86intrin.h>
 #include "piii.h"
 
 static inline float RcpSS(float x) { return Reciprocal(x); }

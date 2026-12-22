@@ -4,6 +4,7 @@
 #   make -j8 objects  compile without linking
 #   make -k -j8       compile everything, going on past errors (a .log beside each object)
 #   make -k -j8 check   errors only, without generating code
+#   make -j8 sh4      compile the game with the Dreamcast's compiler into build/sh4, without linking
 #   make report       the errors of the last run, counted by message
 #   make clean
 # RENDERER=null builds build/jsrf-null, which draws nothing and opens no window
@@ -13,6 +14,8 @@ CC    := $(CROSS)gcc
 CXX   := $(CROSS)g++
 BUILD ?= build
 OPT   ?= -O1
+MACHINE ?= -m32 -march=pentium3 -mfpmath=sse -mms-bitfields -malign-double
+SH4   ?= /opt/toolchains/dc/sh-elf/bin/sh-elf-
 RENDERER ?= gl
 
 # fold* and unwind_* only reproduce the original link (docs/layout.md); aliases and assembly are not GCC's.
@@ -40,9 +43,9 @@ LIBS       := $(if $(filter gl,$(RENDERER)),-lSDL2 -lGL) -lm -lpthread
 
 # The code was written for VC7: integers wrap, memory is read through other types, null is tested after use, and
 # wchar_t has 16 bits.
-FLAGS := -m32 -march=pentium3 -mfpmath=sse $(OPT) -g -pipe -MMD -MP \
+FLAGS := $(MACHINE) $(OPT) -g -pipe -MMD -MP \
          -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -ffp-contract=off \
-         -fms-extensions -mms-bitfields -malign-double -fshort-wchar -fno-pic -fno-stack-protector \
+         -fms-extensions -fshort-wchar -fno-pic -fno-stack-protector \
          -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -w -fmax-errors=40 \
          -include platform/include/msvc.h -Iplatform/include
 CFLAGS   := $(FLAGS) -std=gnu99 -fpermissive
@@ -56,9 +59,12 @@ $(PLATFORM_O): PACK := -mno-align-double -mno-ms-bitfields -std=gnu++17
 # Every vertex goes through these on the CPU.
 $(BUILD)/platform/gl/%.o: OPT := -O3 -msse2
 
-.PHONY: all objects check report clean
+.PHONY: all objects sh4 game_objects check report clean
 all: $(TARGET)
 objects: $(OBJS) $(PLATFORM_O) $(MERGED_O)
+sh4:
+	@$(MAKE) --no-print-directory game_objects CROSS=$(SH4) BUILD=build/sh4 MACHINE=
+game_objects: $(OBJS)
 
 $(TARGET): $(OBJS) $(PLATFORM_O) $(MERGED_O) platform/merged.ld
 	@echo LD $@

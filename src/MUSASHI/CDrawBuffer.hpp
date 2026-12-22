@@ -383,7 +383,6 @@ extern float * g_lightVector;
 extern float g_lightVectorStorage[8];
 #include "CVertexShader.hpp"
 extern CVertexShader * g_shadowVolumeShader;
-extern UINT g_mxcsr;   // the SSE control/status word InitKeys stores
 // The constants CShapeList::DrawShadowVolume hands to the shader object: the second float is the scale of the
 // drawn list entry. Aligned, which gives that function its frame pointer.
 extern __declspec(align(32)) float g_shadowScaleConstant[4];

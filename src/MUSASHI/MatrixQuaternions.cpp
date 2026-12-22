@@ -1,17 +1,16 @@
 /* JSRF Decompilation: MUSASHI/MatrixQuaternions.asm: Smilebit's quaternion rotation
    and axis scales, written in x86 assembly, as C++ As in MatrixStack.cpp, the floating-point
-   operations are the assembly's, in its order: the scalar ones in float, the packed ones with SSE intrinsics. */
+   operations are the assembly's, in its order: the scalar ones in float, the packed ones on a Vec4. */
 
 #include <xtl.h>
-#include <xmmintrin.h>
 #include "MMatrix.hpp"
+#include "vec4.h"
 
 extern float * g_lpMatrixStackBase;   // MUSASHI/MMatrix.cpp
 extern float * * g_lplpCurrentMatrix;   // MUSASHI/MMatrix.cpp
 
-static inline __m128 Row(const float * m, int row) { return _mm_loadu_ps(m + row * 4); }
-static inline void SetRow(float * m, int row, __m128 v) { _mm_storeu_ps(m + row * 4, v); }
-static inline __m128 Splat(float f) { return _mm_set1_ps(f); }
+static inline Vec4 Row(const float * m, int row) { return Load4(m + row * 4); }
+static inline void SetRow(float * m, int row, Vec4 v) { Store4(m + row * 4, v); }
 
 // Address: 0x001BB7C0
 // Rotate the current matrix by a quaternion (w, x, y, z): the rotation matrix it makes is built in the first
@@ -59,14 +58,14 @@ void __fastcall Quaternion(MGLQUATERNION * p0) {
 	b[9] = p + s;
 
 	// the current matrix's rows 0 to 2, each as the combination of the old rows 0 to 2 the base's row gives
-	__m128 r[3];
+	Vec4 r[3];
 	for (int k = 0; k < 3; k++) {
-		__m128 u = Splat(b[k * 4 + 0]), v = Splat(b[k * 4 + 1]), t = Splat(b[k * 4 + 2]);
-		u = _mm_mul_ps(u, Row(m, 0));
-		v = _mm_mul_ps(v, Row(m, 1));
-		t = _mm_mul_ps(t, Row(m, 2));
-		u = _mm_add_ps(u, v);
-		u = _mm_add_ps(u, t);
+		Vec4 u = Splat(b[k * 4 + 0]), v = Splat(b[k * 4 + 1]), t = Splat(b[k * 4 + 2]);
+		u = u * Row(m, 0);
+		v = v * Row(m, 1);
+		t = t * Row(m, 2);
+		u = u + v;
+		u = u + t;
 		r[k] = u;
 	}
 	SetRow(m, 0, r[0]);
@@ -78,7 +77,7 @@ void __fastcall Quaternion(MGLQUATERNION * p0) {
 // Scale the current matrix's row 0, 1 or 2 (the x, y or z axis) by a
 static inline void ScaleRow(float a, int k) {
 	float * m = *g_lplpCurrentMatrix;
-	SetRow(m, k, _mm_mul_ps(Splat(a), Row(m, k)));
+	SetRow(m, k, Splat(a) * Row(m, k));
 }
 
 void __cdecl ScaleX(float p0) { ScaleRow(p0, 0); }   // Address: 0x001BB960

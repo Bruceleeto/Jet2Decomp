@@ -35,7 +35,7 @@ slot (RefillCopy needs two variables for the two VirtualProtect results).
 #include "fold_CDrawBuffer.h"
 #include "CDrawBuffer.hpp"
 
-#include <x86intrin.h>
+#include "vec4.h"
 
 static inline BOOL SameIID(const IID * a, const IID * b) {
 	return memcmp(a, b, sizeof(IID)) == 0;
@@ -1383,7 +1383,7 @@ void CopyRows(void * dest, const void * source, UINT rows, int stride) {
 	float * d = (float *)dest;
 	const BYTE * s = (const BYTE *)source;
 	for (; rows; rows--) {
-		_mm_storeu_ps(d, _mm_loadu_ps((const float *)s));
+		Store4(d, Load4(s));
 		s += stride;
 		d += 4;
 	}

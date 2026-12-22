@@ -7,7 +7,7 @@ has the evidence for its edges.
 #include "CDrawBuffer.hpp"
 
 void CopyRows(void * dest, const void * source, UINT rows, int stride);
-#include <x86intrin.h>
+#include "vec4.h"
 #include "piii.h"
 
 // The two triangles that join the edge (a, b) to the same edge on the vertices behind it (index + 1), as the
@@ -53,11 +53,11 @@ void __stdcall ReleaseShadowShader(CDrawFactory * self) {
 // Adds the light vector g_lightVector to `stride / 2` vectors of `source` and writes them to every
 // second vector of `dest` (starting with the second). Hand written SSE (asm).
 void __fastcall ExtrudeVertices(float * dest, const float * source, int stride) {
-	__m128 light = _mm_loadu_ps(g_lightVector);
+	Vec4 light = Load4(g_lightVector);
 	int count = stride >> 1;
 	dest += 4;
 	do {
-		_mm_storeu_ps(dest, _mm_add_ps(_mm_loadu_ps(source), light));
+		Store4(dest, Load4(source) + light);
 		source += 4;
 		dest += 8;
 	} while (--count);

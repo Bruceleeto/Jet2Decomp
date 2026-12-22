@@ -18,6 +18,8 @@
 #define MSVC_DECLSPEC_selectany   __attribute__((weak))
 #define MSVC_DECLSPEC_align(n)    __attribute__((aligned(n)))
 
+static inline unsigned int _rotl(unsigned int x, int n) { return x << (n & 31) | x >> (-n & 31); }
+
 #define _InterlockedIncrement(p) __sync_add_and_fetch((volatile long *)(p), 1)
 #define _InterlockedDecrement(p) __sync_sub_and_fetch((volatile long *)(p), 1)
 

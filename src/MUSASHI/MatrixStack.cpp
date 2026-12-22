@@ -1,7 +1,7 @@
 /* JSRF Decompilation: MUSASHI/MatrixStack.asm: Smilebit's matrix stack, written in
    x86 assembly, as C++ Each function does what the assembly does, in the same order of
-   floating-point operations: the packed ones with SSE intrinsics as the assembly has them (a row of a matrix is
-   one __m128, a coefficient is splatted over four lanes and multiplied into a row; the sums add in the same
+   floating-point operations: the packed ones on a Vec4 (a row of a matrix is
+   one Vec4, a coefficient is splatted over four lanes and multiplied into a row; the sums add in the same
    order), the scalar ones in float. The Pentium III's rcpss and rsqrtss are piii.h's. The x87 loads and stores of
    a float (LookAt, GetTranslate, SetTranslate) move the value unchanged, so they are float copies here.
 
@@ -10,11 +10,11 @@
    space, and LookAt the statically allocated matrix g_lpMMatrixLookAt and g_MMatrixScratchVectors. */
 
 #include <xtl.h>
-#include <xmmintrin.h>
 #include <string.h>
 #include "MMatrix.hpp"
 #include "MMath.hpp"
 #include "piii.h"
+#include "vec4.h"
 
 extern float g_MMatrixScratchVectors[2][4];   // MUSASHI/MMatrix.cpp
 extern float const g_fThrees[];   // MUSASHI/MMatrix.cpp
@@ -24,9 +24,8 @@ extern float * * g_lplpCurrentMatrix;   // MUSASHI/MMatrix.cpp
 #define S g_MMatrixScratchVectors
 
 static inline float * CurrentMatrix() { return *g_lplpCurrentMatrix; }
-static inline __m128 Row(const float * m, int row) { return _mm_loadu_ps(m + row * 4); }
-static inline void SetRow(float * m, int row, __m128 v) { _mm_storeu_ps(m + row * 4, v); }
-static inline __m128 Splat(float f) { return _mm_set1_ps(f); }
+static inline Vec4 Row(const float * m, int row) { return Load4(m + row * 4); }
+static inline void SetRow(float * m, int row, Vec4 v) { Store4(m + row * 4, v); }
 
 // The sine and cosine of a 16-bit angle: the table's pair at byte offset (angle >> 1) & 0x7ff8
 static inline const MGLSINCOS * SinCosOf(int angle) {
@@ -52,7 +51,7 @@ void __cdecl IdentityMatrix() {
 // Replace the top of the stack with the given matrix
 void __fastcall LoadMatrix(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 r0 = Row(p0, 0), r1 = Row(p0, 1), r2 = Row(p0, 2), r3 = Row(p0, 3);
+	Vec4 r0 = Row(p0, 0), r1 = Row(p0, 1), r2 = Row(p0, 2), r3 = Row(p0, 3);
 	SetRow(m, 0, r0); SetRow(m, 1, r1); SetRow(m, 2, r2); SetRow(m, 3, r3);
 }
 
@@ -60,7 +59,7 @@ void __fastcall LoadMatrix(float * p0) {
 // Copy the top of the matrix stack to out
 void __fastcall StoreMatrix(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
+	Vec4 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
 	SetRow(p0, 0, r0); SetRow(p0, 1, r1); SetRow(p0, 2, r2); SetRow(p0, 3, r3);
 }
 
@@ -76,7 +75,7 @@ void __fastcall PushMatrix() {
 	float * m = *slot;
 	float * pushed = m + 16;
 	*slot = pushed;
-	__m128 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
+	Vec4 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
 	SetRow(pushed, 0, r0); SetRow(pushed, 1, r1); SetRow(pushed, 2, r2); SetRow(pushed, 3, r3);
 }
 
@@ -102,38 +101,38 @@ void __fastcall PopMatrix() {
 // z * row 2)
 void __cdecl SetTranslateTransformed(float p0, float p1, float p2) {
 	float * m = CurrentMatrix();
-	__m128 x = _mm_mul_ps(Splat(p0), Row(m, 0));
-	__m128 y = _mm_mul_ps(Splat(p1), Row(m, 1));
-	__m128 z = _mm_mul_ps(Splat(p2), Row(m, 2));
-	x = _mm_add_ps(x, Row(m, 3));
-	y = _mm_add_ps(y, z);
-	SetRow(m, 3, _mm_add_ps(x, y));
+	Vec4 x = Splat(p0) * Row(m, 0);
+	Vec4 y = Splat(p1) * Row(m, 1);
+	Vec4 z = Splat(p2) * Row(m, 2);
+	x = x + Row(m, 3);
+	y = y + z;
+	SetRow(m, 3, x + y);
 }
 
 // Address: 0x001BAAA0
 void __fastcall SetTranslateTransformedCoord(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
-	x = _mm_add_ps(x, Row(m, 3));
-	y = _mm_add_ps(y, z);
-	SetRow(m, 3, _mm_add_ps(x, y));
+	Vec4 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
+	x = x + Row(m, 3);
+	y = y + z;
+	SetRow(m, 3, x + y);
 }
 
 // Address: 0x001BAAE0
 // Subtract v taken through the matrix from the translation: row 3 - x * row 0 - (y * row 1 + z * row 2)
 void __fastcall TranslateTransformed(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
-	__m128 t = Row(m, 3);
-	t = _mm_sub_ps(t, x);
-	y = _mm_add_ps(y, z);
-	SetRow(m, 3, _mm_sub_ps(t, y));
+	Vec4 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
+	Vec4 t = Row(m, 3);
+	t = t - x;
+	y = y + z;
+	SetRow(m, 3, t - y);
 }
 
 // Address: 0x001BAB20
@@ -145,16 +144,14 @@ void __fastcall TransformVertex(float * p0, float * p1) {
 		p0[0] = x; p0[1] = y; p0[2] = z;
 		return;
 	}
-	__m128 x = Splat(p1[0]), y = Splat(p1[1]), z = Splat(p1[2]);
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
-	x = _mm_add_ps(x, Row(m, 3));
-	y = _mm_add_ps(y, z);
-	x = _mm_add_ps(x, y);
-	_mm_store_ss(p0 + 0, x);
-	_mm_store_ss(p0 + 1, _mm_shuffle_ps(x, x, 0x55));
-	_mm_store_ss(p0 + 2, _mm_shuffle_ps(x, x, 0xaa));
+	Vec4 x = Splat(p1[0]), y = Splat(p1[1]), z = Splat(p1[2]);
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
+	x = x + Row(m, 3);
+	y = y + z;
+	x = x + y;
+	Store3(p0, x);
 }
 
 // Address: 0x001BABA0
@@ -170,14 +167,14 @@ void __fastcall TransformVertices(MGLTRANSFORMVERTICES * p0, DWORD p1) {
 	DWORD n = p1;
 	do {
 		const float * v = (const float *)src;
-		__m128 x = Splat(v[0]), y = Splat(v[1]), z = Splat(v[2]);
-		x = _mm_mul_ps(x, Row(m, 0));
-		y = _mm_mul_ps(y, Row(m, 1));
-		z = _mm_mul_ps(z, Row(m, 2));
-		x = _mm_add_ps(x, Row(m, 3));
-		y = _mm_add_ps(y, z);
-		x = _mm_add_ps(x, y);
-		_mm_storeu_ps((float *)dst, x);
+		Vec4 x = Splat(v[0]), y = Splat(v[1]), z = Splat(v[2]);
+		x = x * Row(m, 0);
+		y = y * Row(m, 1);
+		z = z * Row(m, 2);
+		x = x + Row(m, 3);
+		y = y + z;
+		x = x + y;
+		Store4(dst, x);
 		src += srcStride;
 		dst += dstStride;
 	} while (--n != 0);
@@ -187,15 +184,13 @@ void __fastcall TransformVertices(MGLTRANSFORMVERTICES * p0, DWORD p1) {
 // Apply the linear part of the current matrix to v, storing the result in out
 void __fastcall TransformNormal(float * p0, float * p1) {
 	float * m = CurrentMatrix();
-	__m128 x = Splat(p1[0]), y = Splat(p1[1]), z = Splat(p1[2]);
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
-	x = _mm_add_ps(x, y);
-	x = _mm_add_ps(x, z);
-	_mm_store_ss(p0 + 0, x);
-	_mm_store_ss(p0 + 1, _mm_shuffle_ps(x, x, 0x55));
-	_mm_store_ss(p0 + 2, _mm_shuffle_ps(x, x, 0xaa));
+	Vec4 x = Splat(p1[0]), y = Splat(p1[1]), z = Splat(p1[2]);
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
+	x = x + y;
+	x = x + z;
+	Store3(p0, x);
 }
 
 // Address: 0x001BAC50
@@ -219,51 +214,51 @@ void __fastcall Rotate(MGLROTATE * p0) {
 	float * b = g_lpMatrixStackBase;
 	S[0][0] = cs;
 
-	__m128 oneMinusCos = _mm_loadu_ps(&one->x);
-	__m128 axis = _mm_loadu_ps((const float *)p0);
-	__m128 sine = Splat(sn);
-	oneMinusCos = _mm_sub_ps(oneMinusCos, Splat(cs));
-	sine = _mm_mul_ps(sine, axis);
-	oneMinusCos = _mm_mul_ps(oneMinusCos, axis);
+	Vec4 oneMinusCos = Load4(&one->x);
+	Vec4 axis = Load4(p0);
+	Vec4 sine = Splat(sn);
+	oneMinusCos = oneMinusCos - Splat(cs);
+	sine = sine * axis;
+	oneMinusCos = oneMinusCos * axis;
 	SetRow(b, 3, sine);
-	__m128 ax = _mm_shuffle_ps(axis, axis, 0x00), ay = _mm_shuffle_ps(axis, axis, 0x55), az = _mm_shuffle_ps(axis, axis, 0xaa);
-	ax = _mm_mul_ps(ax, oneMinusCos);
-	ay = _mm_mul_ps(ay, oneMinusCos);
-	az = _mm_mul_ps(az, oneMinusCos);
+	Vec4 ax = Splat(axis.x), ay = Splat(axis.y), az = Splat(axis.z);
+	ax = ax * oneMinusCos;
+	ay = ay * oneMinusCos;
+	az = az * oneMinusCos;
 	SetRow(b, 0, ax);
 	SetRow(b, 1, ay);
 	SetRow(b, 2, az);
 
 	float * m = CurrentMatrix();
-	__m128 a, c, d;
+	Vec4 a, c, d;
 	a = Splat(b[0] + S[0][0]);
 	c = Splat(b[1] + b[14]);
 	d = Splat(b[2] - b[13]);
-	a = _mm_mul_ps(a, Row(m, 0));
-	c = _mm_mul_ps(c, Row(m, 1));
-	d = _mm_mul_ps(d, Row(m, 2));
-	a = _mm_add_ps(a, c);
-	a = _mm_add_ps(a, d);
+	a = a * Row(m, 0);
+	c = c * Row(m, 1);
+	d = d * Row(m, 2);
+	a = a + c;
+	a = a + d;
 
-	__m128 e, f, g;
+	Vec4 e, f, g;
 	e = Splat(b[4] - b[14]);
 	f = Splat(b[5] + S[0][0]);
 	g = Splat(b[6] + b[12]);
-	e = _mm_mul_ps(e, Row(m, 0));
-	f = _mm_mul_ps(f, Row(m, 1));
-	g = _mm_mul_ps(g, Row(m, 2));
-	e = _mm_add_ps(e, f);
-	e = _mm_add_ps(e, g);
+	e = e * Row(m, 0);
+	f = f * Row(m, 1);
+	g = g * Row(m, 2);
+	e = e + f;
+	e = e + g;
 
-	__m128 h, i, j;
+	Vec4 h, i, j;
 	h = Splat(b[8] + b[13]);
 	i = Splat(b[9] - b[12]);
 	j = Splat(b[10] + S[0][0]);
-	h = _mm_mul_ps(h, Row(m, 0));
-	i = _mm_mul_ps(i, Row(m, 1));
-	j = _mm_mul_ps(j, Row(m, 2));
-	h = _mm_add_ps(h, i);
-	h = _mm_add_ps(h, j);
+	h = h * Row(m, 0);
+	i = i * Row(m, 1);
+	j = j * Row(m, 2);
+	h = h + i;
+	h = h + j;
 
 	SetRow(m, 0, a);
 	SetRow(m, 1, e);
@@ -275,24 +270,24 @@ void __fastcall Rotate(MGLROTATE * p0) {
 // a * row 0 + b * row 1 + c * row 2 of the old top, the translation row also + d * row 3
 void __fastcall MultiMatrix(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
+	Vec4 r0 = Row(m, 0), r1 = Row(m, 1), r2 = Row(m, 2), r3 = Row(m, 3);
 	for (int k = 0; k < 3; k++) {
-		__m128 x = Splat(p0[k * 4 + 0]), y = Splat(p0[k * 4 + 1]), z = Splat(p0[k * 4 + 2]);
-		x = _mm_mul_ps(x, r0);
-		y = _mm_mul_ps(y, r1);
-		z = _mm_mul_ps(z, r2);
-		x = _mm_add_ps(x, y);
-		x = _mm_add_ps(x, z);
+		Vec4 x = Splat(p0[k * 4 + 0]), y = Splat(p0[k * 4 + 1]), z = Splat(p0[k * 4 + 2]);
+		x = x * r0;
+		y = y * r1;
+		z = z * r2;
+		x = x + y;
+		x = x + z;
 		SetRow(m, k, x);
 	}
-	__m128 x = Splat(p0[12]), y = Splat(p0[13]), z = Splat(p0[14]), w = Splat(p0[15]);
-	x = _mm_mul_ps(x, r0);
-	y = _mm_mul_ps(y, r1);
-	z = _mm_mul_ps(z, r2);
-	w = _mm_mul_ps(w, r3);
-	x = _mm_add_ps(x, y);
-	z = _mm_add_ps(z, w);
-	x = _mm_add_ps(x, z);
+	Vec4 x = Splat(p0[12]), y = Splat(p0[13]), z = Splat(p0[14]), w = Splat(p0[15]);
+	x = x * r0;
+	y = y * r1;
+	z = z * r2;
+	w = w * r3;
+	x = x + y;
+	z = z + w;
+	x = x + z;
 	SetRow(m, 3, x);
 }
 
@@ -301,24 +296,24 @@ void __fastcall MultiMatrix(float * p0) {
 // row of the old top (a, b, c) makes a * row 0 + b * row 1 + c * row 2 of m, the translation row also + d * row 3
 void __fastcall MultiMatrixReverse(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 r0 = Row(p0, 0), r1 = Row(p0, 1), r2 = Row(p0, 2), r3 = Row(p0, 3);
+	Vec4 r0 = Row(p0, 0), r1 = Row(p0, 1), r2 = Row(p0, 2), r3 = Row(p0, 3);
 	for (int k = 0; k < 3; k++) {
-		__m128 x = Splat(m[k * 4 + 0]), y = Splat(m[k * 4 + 1]), z = Splat(m[k * 4 + 2]);
-		x = _mm_mul_ps(x, r0);
-		y = _mm_mul_ps(y, r1);
-		z = _mm_mul_ps(z, r2);
-		x = _mm_add_ps(x, y);
-		x = _mm_add_ps(x, z);
+		Vec4 x = Splat(m[k * 4 + 0]), y = Splat(m[k * 4 + 1]), z = Splat(m[k * 4 + 2]);
+		x = x * r0;
+		y = y * r1;
+		z = z * r2;
+		x = x + y;
+		x = x + z;
 		SetRow(m, k, x);
 	}
-	__m128 x = Splat(m[12]), y = Splat(m[13]), z = Splat(m[14]), w = Splat(m[15]);
-	x = _mm_mul_ps(x, r0);
-	y = _mm_mul_ps(y, r1);
-	z = _mm_mul_ps(z, r2);
-	w = _mm_mul_ps(w, r3);
-	x = _mm_add_ps(x, y);
-	z = _mm_add_ps(z, w);
-	x = _mm_add_ps(x, z);
+	Vec4 x = Splat(m[12]), y = Splat(m[13]), z = Splat(m[14]), w = Splat(m[15]);
+	x = x * r0;
+	y = y * r1;
+	z = z * r2;
+	w = w * r3;
+	x = x + y;
+	z = z + w;
+	x = x + z;
 	SetRow(m, 3, x);
 }
 
@@ -392,20 +387,20 @@ void __fastcall LookAt(float * p0, float * p1, int p2) {
 // Scale the current matrix by the given value in each dimension
 void __cdecl Scale(float p0, float p1, float p2) {
 	float * m = CurrentMatrix();
-	__m128 x = Splat(p0), y = Splat(p1), z = Splat(p2);
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
+	Vec4 x = Splat(p0), y = Splat(p1), z = Splat(p2);
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
 	SetRow(m, 0, x); SetRow(m, 1, y); SetRow(m, 2, z);
 }
 
 // Address: 0x001BB270
 void __fastcall ScaleCoord(float * p0) {
 	float * m = CurrentMatrix();
-	__m128 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
+	Vec4 x = Splat(p0[0]), y = Splat(p0[1]), z = Splat(p0[2]);
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
 	SetRow(m, 0, x); SetRow(m, 1, y); SetRow(m, 2, z);
 }
 
@@ -413,10 +408,10 @@ void __fastcall ScaleCoord(float * p0) {
 // Scale the current matrix's three rows by the given value
 void __cdecl ProportionalScale(float p0) {
 	float * m = CurrentMatrix();
-	__m128 x = Splat(p0), y = x, z = x;
-	x = _mm_mul_ps(x, Row(m, 0));
-	y = _mm_mul_ps(y, Row(m, 1));
-	z = _mm_mul_ps(z, Row(m, 2));
+	Vec4 x = Splat(p0), y = x, z = x;
+	x = x * Row(m, 0);
+	y = y * Row(m, 1);
+	z = z * Row(m, 2);
 	SetRow(m, 0, x); SetRow(m, 1, y); SetRow(m, 2, z);
 }
 
@@ -428,14 +423,14 @@ void __fastcall RotateX(int p0) {
 		return;
 	const MGLSINCOS * sc = SinCosOf(p0);
 	float * m = CurrentMatrix();
-	__m128 cs = Splat(sc->cos), sn = Splat(sc->sin);
-	__m128 cs2 = cs, sn2 = sn;
-	cs = _mm_mul_ps(cs, Row(m, 1));
-	sn = _mm_mul_ps(sn, Row(m, 2));
-	cs2 = _mm_mul_ps(cs2, Row(m, 2));
-	sn2 = _mm_mul_ps(sn2, Row(m, 1));
-	cs = _mm_add_ps(cs, sn);
-	cs2 = _mm_sub_ps(cs2, sn2);
+	Vec4 cs = Splat(sc->cos), sn = Splat(sc->sin);
+	Vec4 cs2 = cs, sn2 = sn;
+	cs = cs * Row(m, 1);
+	sn = sn * Row(m, 2);
+	cs2 = cs2 * Row(m, 2);
+	sn2 = sn2 * Row(m, 1);
+	cs = cs + sn;
+	cs2 = cs2 - sn2;
 	SetRow(m, 1, cs);
 	SetRow(m, 2, cs2);
 }
@@ -447,14 +442,14 @@ void __fastcall RotateY(int p0) {
 		return;
 	const MGLSINCOS * sc = SinCosOf(p0);
 	float * m = CurrentMatrix();
-	__m128 cs = Splat(sc->cos), sn = Splat(sc->sin);
-	__m128 cs2 = cs, sn2 = sn;
-	cs = _mm_mul_ps(cs, Row(m, 0));
-	sn = _mm_mul_ps(sn, Row(m, 2));
-	cs2 = _mm_mul_ps(cs2, Row(m, 2));
-	sn2 = _mm_mul_ps(sn2, Row(m, 0));
-	cs = _mm_sub_ps(cs, sn);
-	cs2 = _mm_add_ps(cs2, sn2);
+	Vec4 cs = Splat(sc->cos), sn = Splat(sc->sin);
+	Vec4 cs2 = cs, sn2 = sn;
+	cs = cs * Row(m, 0);
+	sn = sn * Row(m, 2);
+	cs2 = cs2 * Row(m, 2);
+	sn2 = sn2 * Row(m, 0);
+	cs = cs - sn;
+	cs2 = cs2 + sn2;
 	SetRow(m, 0, cs);
 	SetRow(m, 2, cs2);
 }
@@ -466,14 +461,14 @@ void __fastcall RotateZ(int p0) {
 		return;
 	const MGLSINCOS * sc = SinCosOf(p0);
 	float * m = CurrentMatrix();
-	__m128 cs = Splat(sc->cos), sn = Splat(sc->sin);
-	__m128 cs2 = cs, sn2 = sn;
-	cs = _mm_mul_ps(cs, Row(m, 0));
-	sn = _mm_mul_ps(sn, Row(m, 1));
-	cs2 = _mm_mul_ps(cs2, Row(m, 1));
-	sn2 = _mm_mul_ps(sn2, Row(m, 0));
-	cs = _mm_add_ps(cs, sn);
-	cs2 = _mm_sub_ps(cs2, sn2);
+	Vec4 cs = Splat(sc->cos), sn = Splat(sc->sin);
+	Vec4 cs2 = cs, sn2 = sn;
+	cs = cs * Row(m, 0);
+	sn = sn * Row(m, 1);
+	cs2 = cs2 * Row(m, 1);
+	sn2 = sn2 * Row(m, 0);
+	cs = cs + sn;
+	cs2 = cs2 - sn2;
 	SetRow(m, 0, cs);
 	SetRow(m, 1, cs2);
 }
@@ -504,52 +499,28 @@ void __fastcall SetTranslate(float * p0) {
 	m[12] = x; m[13] = y; m[14] = z;
 }
 
-// One step of InverseMatrix's elimination: row k of the matrix, its lanes in the order the shuffle gives, is made
-// -(its first lane * pivot) from its other lanes and zero, and put back in the order it came
-template <int ORDER>
-static inline void Eliminate(float * m, int k, __m128 pivot, __m128 zero) {
-	__m128 row = _mm_shuffle_ps(Row(m, k), Row(m, k), ORDER);
-	__m128 first = _mm_shuffle_ps(row, row, 0);
-	row = _mm_move_ss(row, zero);
-	first = _mm_mul_ps(first, pivot);
-	row = _mm_sub_ps(row, first);
-	SetRow(m, k, _mm_shuffle_ps(row, row, ORDER));
-}
-
-// The pivot row of the elimination: the row in the order the shuffle gives, scaled by the Pentium III's reciprocal
-// of its first lane, which replaces that lane
-template <int ORDER>
-static inline __m128 Pivot(__m128 row) {
-	row = _mm_shuffle_ps(row, row, ORDER);
-	__m128 r = Splat(Reciprocal(_mm_cvtss_f32(row)));
-	row = _mm_mul_ps(row, r);
-	return _mm_move_ss(row, r);
-}
-
 // Address: 0x001BB460
-// Invert the current matrix in place, by Gauss-Jordan elimination on three lane orders (the Pentium III's reciprocals
-// for the pivots, so the result is an estimate)
+// Invert the current matrix in place, by Gauss-Jordan elimination on its first three columns (the original's pivots are
+// the Pentium III's reciprocal estimates)
 void __cdecl InverseMatrix() {
 	float * m = CurrentMatrix();
-	__m128 zero = _mm_setzero_ps();
-
-	__m128 p = Pivot<0xe4>(Row(m, 0));
-	SetRow(m, 0, p);
-	Eliminate<0xe4>(m, 1, p, zero);
-	Eliminate<0xe4>(m, 2, p, zero);
-	Eliminate<0xe4>(m, 3, p, zero);
-
-	p = Pivot<0xe1>(Row(m, 1));
-	Eliminate<0xe1>(m, 0, p, zero);
-	Eliminate<0xe1>(m, 2, p, zero);
-	Eliminate<0xe1>(m, 3, p, zero);
-	SetRow(m, 1, _mm_shuffle_ps(p, p, 0xe1));
-
-	p = Pivot<0xc6>(Row(m, 2));
-	Eliminate<0xc6>(m, 0, p, zero);
-	Eliminate<0xc6>(m, 1, p, zero);
-	Eliminate<0xc6>(m, 3, p, zero);
-	SetRow(m, 2, _mm_shuffle_ps(p, p, 0xc6));
+	for (int c = 0; c < 3; c++) {
+		// the pivot row, scaled by the pivot's reciprocal, which takes the pivot's place
+		float * pivotRow = m + c * 4;
+		float r = Reciprocal(pivotRow[c]);
+		Vec4 pivot = Load4(pivotRow) * Splat(r);
+		(&pivot.x)[c] = r;
+		SetRow(m, c, pivot);
+		// the others: each less the pivot row times its float in the pivot's column, which counts as zero
+		for (int k = 0; k < 4; k++) {
+			if (k == c)
+				continue;
+			float * row = m + k * 4;
+			float first = row[c];
+			row[c] = 0.0f;
+			SetRow(m, k, Load4(row) - Splat(first) * pivot);
+		}
+	}
 }
 
 // Address: 0x001BB5E0
@@ -569,8 +540,8 @@ void __cdecl TransposeMatrix() {
 // Shift the current matrix's translation by a along its x, y or z axis: row 3 = a * row k + row 3
 static inline void TranslateAlong(float a, int k) {
 	float * m = CurrentMatrix();
-	__m128 v = _mm_mul_ps(Splat(a), Row(m, k));
-	SetRow(m, 3, _mm_add_ps(v, Row(m, 3)));
+	Vec4 v = Splat(a) * Row(m, k);
+	SetRow(m, 3, v + Row(m, 3));
 }
 
 void __cdecl TranslateX(float p0) { TranslateAlong(p0, 0); }   // Address: 0x001BB630

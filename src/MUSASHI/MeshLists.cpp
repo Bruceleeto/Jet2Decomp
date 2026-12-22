@@ -45,59 +45,53 @@ ends at 0x001E1797 where that vtable begins.
 
 #include <stdint.h>
 #include <string.h>
-#include <xmmintrin.h>
 #include "piii.h"
+#include "vec4.h"
 #include "MMatrix.hpp"  // SMMatrixExport and MGLSINCOS: the types of the matrix library's slot and sine table
 
 // The matrix library's slot of the current matrix, as it declares it
 typedef __typeof__(((SMMatrixExport *)0)->m_lplpCurrentMatrix) MeshMatrixSlot;
 
 // The 16 bytes at p as four floats, aligned as the original's movaps needed
-static inline __m128 MeshLoad(const void * p) { return _mm_loadu_ps((const float *)p); }
+static inline Vec4 MeshLoad(const void * p) { return Load4(p); }
 
 // The x of a vector in all four lanes
-static inline __m128 MeshSplat(const float * p) { return _mm_set1_ps(*p); }
+static inline Vec4 MeshSplat(const float * p) { return Splat(*p); }
 
 // The first three lanes of v to three floats at p (the fourth float of the vertex is not ours to write)
-static inline void MeshStore3(void * p, __m128 v) {
-	float * f = (float *)p;
-	_mm_store_ss(f, v);
-	_mm_store_ss(f + 1, _mm_shuffle_ps(v, v, 1));
-	_mm_store_ss(f + 2, _mm_shuffle_ps(v, v, 2));
+static inline void MeshStore3(void * p, Vec4 v) {
+	Store3(p, v);
 }
 
 // The point v (x, y, z) moved by the 4x4 matrix m of four rows of 16 bytes: (x * row0 + row3) + (y * row1 + z * row2)
-static inline __m128 MeshPoint(const float * v, const BYTE * m) {
-	__m128 x = _mm_mul_ps(MeshSplat(v), MeshLoad(m));
-	__m128 y = _mm_mul_ps(MeshSplat(v + 1), MeshLoad(m + 0x10));
-	__m128 z = _mm_mul_ps(MeshSplat(v + 2), MeshLoad(m + 0x20));
-	x = _mm_add_ps(x, MeshLoad(m + 0x30));
-	y = _mm_add_ps(y, z);
-	return _mm_add_ps(x, y);
+static inline Vec4 MeshPoint(const float * v, const BYTE * m) {
+	Vec4 x = MeshSplat(v) * MeshLoad(m);
+	Vec4 y = MeshSplat(v + 1) * MeshLoad(m + 0x10);
+	Vec4 z = MeshSplat(v + 2) * MeshLoad(m + 0x20);
+	x = x + MeshLoad(m + 0x30);
+	y = y + z;
+	return x + y;
 }
 
 // The direction v turned by the matrix m, without its translation: (x * row0 + y * row1) + z * row2
-static inline __m128 MeshDirection(const float * v, const BYTE * m) {
-	__m128 x = _mm_mul_ps(MeshSplat(v), MeshLoad(m));
-	__m128 y = _mm_mul_ps(MeshSplat(v + 1), MeshLoad(m + 0x10));
-	__m128 z = _mm_mul_ps(MeshSplat(v + 2), MeshLoad(m + 0x20));
-	return _mm_add_ps(_mm_add_ps(x, y), z);
+static inline Vec4 MeshDirection(const float * v, const BYTE * m) {
+	Vec4 x = MeshSplat(v) * MeshLoad(m);
+	Vec4 y = MeshSplat(v + 1) * MeshLoad(m + 0x10);
+	Vec4 z = MeshSplat(v + 2) * MeshLoad(m + 0x20);
+	return (x + y) + z;
 }
 
 // The 0x30 bytes of one outline segment: the corner `c` - h and c + h, with the vector m between them
-static inline void MeshSegment(BYTE * d, __m128 c, __m128 h, __m128 m) {
-	__m128 low = _mm_sub_ps(c, h), high = _mm_add_ps(c, h);
-	_mm_storel_pi((__m64 *)d, low);
-	_mm_storeh_pi((__m64 *)(d + 8), low);
-	_mm_storel_pi((__m64 *)(d + 0x10), m);
-	_mm_storel_pi((__m64 *)(d + 0x18), high);
-	_mm_storeh_pi((__m64 *)(d + 0x20), high);
-	_mm_storeh_pi((__m64 *)(d + 0x28), m);
+static inline void MeshSegment(BYTE * d, Vec4 c, Vec4 h, Vec4 m) {
+	Vec4 low = c - h, high = c + h;
+	Store4(d, low);
+	Store4(d + 0x10, MakeVec4(m.x, m.y, high.x, high.y));
+	Store4(d + 0x20, MakeVec4(high.z, high.w, m.z, m.w));
 }
 
 // The half width of a segment: scale * 0.5 in the first lane; swapped, in the second
-static inline __m128 MeshHalf(float scale) { return _mm_mul_ss(_mm_set_ss(scale), _mm_set_ss(0.5f)); }
-static inline __m128 MeshHalfSwapped(float scale) { __m128 h = MeshHalf(scale); return _mm_shuffle_ps(h, h, 0xE1); }
+static inline Vec4 MeshHalf(float scale) { return MakeVec4(scale * 0.5f, 0.0f, 0.0f, 0.0f); }
+static inline Vec4 MeshHalfSwapped(float scale) { return MakeVec4(0.0f, scale * 0.5f, 0.0f, 0.0f); }
 
 static inline void * AllocateZeroed(UINT size) {
 	void * memory = VirtualAlloc(NULL, size, 0x3000, 4);
@@ -365,16 +359,16 @@ static void __cdecl CopyRows(void *dest, const void *source, UINT rows, int stri
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
 	if (rows & 1) {
-		_mm_storeu_ps((float *)d, MeshLoad(s));
+		Store4(d, MeshLoad(s));
 		s += stride;
 		d += 0x10;
 		rows--;
 	}
 	for (; rows != 0; rows -= 2) {
-		__m128 a = MeshLoad(s);
-		__m128 b = MeshLoad(s + stride);
-		_mm_storeu_ps((float *)d, a);
-		_mm_storeu_ps((float *)(d + 0x10), b);
+		Vec4 a = MeshLoad(s);
+		Vec4 b = MeshLoad(s + stride);
+		Store4(d, a);
+		Store4(d + 0x10, b);
 		s += (ptrdiff_t)stride * 2;
 		d += 0x20;
 	}
@@ -506,14 +500,14 @@ void __stdcall COutlineDrawBuffer::DrawList(UINT vertexCount) {
 // Hand written SSE (asm, cdecl): writes the six corner pairs of one outline segment (centre
 // `source` -+ `scale` * 0.5, the vector table[selector & 1] in the middle).
 void __cdecl WriteOutlineSegment(float *dest, const float *source, UINT selector, const float *table, float scale) {
-	__m128 m = MeshLoad((const BYTE *)table + ((selector & 1) << 4));
+	Vec4 m = MeshLoad((const BYTE *)table + ((selector & 1) << 4));
 	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalf(scale), m);
 }
 
 // Address: 0x0015B7C0
 // Status: matching
 void __cdecl WriteOutlineSegmentSwapped(float *dest, const float *source, UINT selector, const float *table, float scale) {
-	__m128 m = MeshLoad((const BYTE *)table + ((selector & 1) << 4));
+	Vec4 m = MeshLoad((const BYTE *)table + ((selector & 1) << 4));
 	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalfSwapped(scale), m);
 }
 
@@ -522,17 +516,17 @@ void __cdecl WriteOutlineSegmentSwapped(float *dest, const float *source, UINT s
 // Like WriteOutlineSegment with table[0], which it then advances by table[1] (xmm6 is not set by
 // the original: the add into it is dead).
 void __cdecl WriteOutlineSegmentAdvance(float *dest, const float *source, UINT selector, const float *table, float scale) {
-	__m128 m = MeshLoad(table);
+	Vec4 m = MeshLoad(table);
 	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalf(scale), m);
-	_mm_storeu_ps((float *)table, _mm_add_ps(m, MeshLoad((const BYTE *)table + 0x10)));
+	Store4(table, m + MeshLoad((const BYTE *)table + 0x10));
 }
 
 // Address: 0x0015B860
 // Status: matching
 void __cdecl WriteOutlineSegmentAdvanceSwapped(float *dest, const float *source, UINT selector, const float *table, float scale) {
-	__m128 m = MeshLoad(table);
+	Vec4 m = MeshLoad(table);
 	MeshSegment((BYTE *)dest, MeshLoad(source), MeshHalfSwapped(scale), m);
-	_mm_storeu_ps((float *)table, _mm_add_ps(m, MeshLoad((const BYTE *)table + 0x10)));
+	Store4(table, m + MeshLoad((const BYTE *)table + 0x10));
 }
 
 // Address: 0x0015B8B0
@@ -574,8 +568,8 @@ HRESULT __stdcall COutlineDrawBuffer::QueryInterface(const IID * riid, void * * 
 void __cdecl WriteOutlineSegments(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
-	__m128 h = MeshHalf(scale);
-	__m128 m[2] = { MeshLoad(table), MeshLoad((const BYTE *)table + 0x10) };
+	Vec4 h = MeshHalf(scale);
+	Vec4 m[2] = { MeshLoad(table), MeshLoad((const BYTE *)table + 0x10) };
 	for (UINT i = 0; i < count; i++) {
 		MeshSegment(d, MeshLoad(s), h, m[i & 1]);
 		s += stride;
@@ -588,8 +582,8 @@ void __cdecl WriteOutlineSegments(float *dest, const float *source, UINT count, 
 void __cdecl WriteOutlineSegmentsSwapped(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
-	__m128 h = MeshHalfSwapped(scale);
-	__m128 m[2] = { MeshLoad(table), MeshLoad((const BYTE *)table + 0x10) };
+	Vec4 h = MeshHalfSwapped(scale);
+	Vec4 m[2] = { MeshLoad(table), MeshLoad((const BYTE *)table + 0x10) };
 	for (UINT i = 0; i < count; i++) {
 		MeshSegment(d, MeshLoad(s), h, m[i & 1]);
 		s += stride;
@@ -602,12 +596,12 @@ void __cdecl WriteOutlineSegmentsSwapped(float *dest, const float *source, UINT 
 void __cdecl WriteOutlineSegmentsAdvance(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
-	__m128 h = MeshHalf(scale);
-	__m128 m = MeshLoad(table);
-	__m128 step = MeshLoad((const BYTE *)table + 0x10);
+	Vec4 h = MeshHalf(scale);
+	Vec4 m = MeshLoad(table);
+	Vec4 step = MeshLoad((const BYTE *)table + 0x10);
 	for (UINT i = 0; i < count; i++) {
 		MeshSegment(d, MeshLoad(s), h, m);
-		m = _mm_add_ps(m, step);
+		m = m + step;
 		s += stride;
 		d += 0x30;
 	}
@@ -618,12 +612,12 @@ void __cdecl WriteOutlineSegmentsAdvance(float *dest, const float *source, UINT 
 void __cdecl WriteOutlineSegmentsAdvanceSwapped(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
-	__m128 h = MeshHalfSwapped(scale);
-	__m128 m = MeshLoad(table);
-	__m128 step = MeshLoad((const BYTE *)table + 0x10);
+	Vec4 h = MeshHalfSwapped(scale);
+	Vec4 m = MeshLoad(table);
+	Vec4 step = MeshLoad((const BYTE *)table + 0x10);
 	for (UINT i = 0; i < count; i++) {
 		MeshSegment(d, MeshLoad(s), h, m);
-		m = _mm_add_ps(m, step);
+		m = m + step;
 		s += stride;
 		d += 0x30;
 	}
@@ -702,12 +696,12 @@ HRESULT __stdcall CQuadDrawBuffer::QueryInterface(const IID * riid, void * * ppv
 void __cdecl WriteOutlineEdges(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
-	__m128 along = MeshHalf(scale), across = MeshHalfSwapped(scale);
-	__m128 m0 = MeshLoad(table), m1 = MeshLoad((const BYTE *)table + 0x10);
+	Vec4 along = MeshHalf(scale), across = MeshHalfSwapped(scale);
+	Vec4 m0 = MeshLoad(table), m1 = MeshLoad((const BYTE *)table + 0x10);
 	for (UINT i = 1; i < count; i++) {
 		const float * p = (const float *)s;
 		const float * q = (const float *)(s + stride);
-		__m128 h = fabsf(q[0] - p[0]) > fabsf(q[1] - p[1]) ? across : along;
+		Vec4 h = fabsf(q[0] - p[0]) > fabsf(q[1] - p[1]) ? across : along;
 		MeshSegment(d, MeshLoad(p), h, m0);
 		MeshSegment(d + 0x30, MeshLoad(q), h, m1);
 		s += stride;
@@ -720,16 +714,16 @@ void __cdecl WriteOutlineEdges(float *dest, const float *source, UINT count, int
 void __cdecl WriteOutlineEdgesAdvance(float *dest, const float *source, UINT count, int stride, const float *table, float scale) {
 	BYTE * d = (BYTE *)dest;
 	const BYTE * s = (const BYTE *)source;
-	__m128 along = MeshHalf(scale), across = MeshHalfSwapped(scale);
-	__m128 m = MeshLoad(table), step = MeshLoad((const BYTE *)table + 0x10);
+	Vec4 along = MeshHalf(scale), across = MeshHalfSwapped(scale);
+	Vec4 m = MeshLoad(table), step = MeshLoad((const BYTE *)table + 0x10);
 	for (UINT i = 1; i < count; i++) {
 		const float * p = (const float *)s;
 		const float * q = (const float *)(s + stride);
-		__m128 h = fabsf(q[0] - p[0]) > fabsf(q[1] - p[1]) ? across : along;
+		Vec4 h = fabsf(q[0] - p[0]) > fabsf(q[1] - p[1]) ? across : along;
 		MeshSegment(d, MeshLoad(p), h, m);
-		m = _mm_add_ps(m, step);
+		m = m + step;
 		MeshSegment(d + 0x30, MeshLoad(q), h, m);
-		m = _mm_add_ps(m, step);
+		m = m + step;
 		s += stride;
 		d += 0x60;
 	}
@@ -847,10 +841,10 @@ void __fastcall BuildQuadVertices(DWORD *dest, const QuadDesc *desc, const BYTE 
 	// the current matrix, through the type the matrix library declares for its slot
 	MeshMatrixSlot slot = (MeshMatrixSlot)g_currentMatrixSlot;
 	const BYTE * matrix = (const BYTE *)*slot;
-	__m128 moved = MeshPoint(&desc->x, matrix);
-	float tx = _mm_cvtss_f32(moved);
-	float ty = _mm_cvtss_f32(_mm_shuffle_ps(moved, moved, 1));
-	float tz = _mm_cvtss_f32(_mm_shuffle_ps(moved, moved, 2));
+	Vec4 moved = MeshPoint(&desc->x, matrix);
+	float tx = moved.x;
+	float ty = moved.y;
+	float tz = moved.z;
 	const BYTE * block = memory + (size_t)desc->block * 0x60;
 	const float scaleX = desc->scaleX, scaleY = desc->scaleY;
 	BYTE * out = (BYTE *)dest;
@@ -1110,14 +1104,14 @@ void __cdecl SkinVertices(float *dest, const float *source, const float *matrice
 		UINT index = ((const DWORD *)s)[4];
 		const BYTE * first = bones + ((index & 0xff) << 6);
 		const BYTE * second = bones + (((index >> 8) & 0xff) << 6);
-		__m128 position0 = MeshPoint(v, first);
-		__m128 direction0 = MeshDirection(v + 5, first);
-		__m128 position1 = MeshPoint(v, second);
-		__m128 direction1 = MeshDirection(v + 5, second);
-		__m128 weight = MeshSplat(v + 3);
-		position1 = _mm_add_ps(position1, _mm_mul_ps(_mm_sub_ps(position0, position1), weight));
+		Vec4 position0 = MeshPoint(v, first);
+		Vec4 direction0 = MeshDirection(v + 5, first);
+		Vec4 position1 = MeshPoint(v, second);
+		Vec4 direction1 = MeshDirection(v + 5, second);
+		Vec4 weight = MeshSplat(v + 3);
+		position1 = position1 + ((position0 - position1) * weight);
 		MeshStore3(d, position1);
-		direction1 = _mm_add_ps(direction1, _mm_mul_ps(_mm_sub_ps(direction0, direction1), weight));
+		direction1 = direction1 + ((direction0 - direction1) * weight);
 		MeshStore3(d + 0xc, direction1);
 		d += (ptrdiff_t)stride - 8;
 		s += stride;
@@ -1136,10 +1130,10 @@ void __cdecl SkinPositions(float *dest, const float *source, const float *matric
 		UINT index = ((const DWORD *)s)[4];
 		const BYTE * first = bones + ((index & 0xff) << 6);
 		const BYTE * second = bones + (((index >> 8) & 0xff) << 6);
-		__m128 position0 = MeshPoint(v, first);
-		__m128 position1 = MeshPoint(v, second);
-		__m128 weight = MeshSplat(v + 3);
-		position1 = _mm_add_ps(position1, _mm_mul_ps(_mm_sub_ps(position0, position1), weight));
+		Vec4 position0 = MeshPoint(v, first);
+		Vec4 position1 = MeshPoint(v, second);
+		Vec4 weight = MeshSplat(v + 3);
+		position1 = position1 + ((position0 - position1) * weight);
 		MeshStore3(d, position1);
 		d += (ptrdiff_t)stride - 8;
 		s += stride;
@@ -1173,8 +1167,8 @@ void __cdecl TransformVerticesByBone(float *dest, const float *source, const flo
 	for (UINT i = 0; i < count; i++) {
 		const float * v = (const float *)s;
 		const BYTE * m = bones + ((((const DWORD *)s)[3] & 0xff) << 6);
-		__m128 position = MeshPoint(v, m);
-		__m128 direction = MeshDirection(v + 4, m);
+		Vec4 position = MeshPoint(v, m);
+		Vec4 direction = MeshDirection(v + 4, m);
 		MeshStore3(d, position);
 		MeshStore3(d + 0xc, direction);
 		d += (ptrdiff_t)stride - 4;
@@ -1222,10 +1216,10 @@ void __cdecl InterpolatePositions(float *dest, const float *from, const float *t
 	BYTE * d = (BYTE *)dest;
 	const BYTE * a = (const BYTE *)from;
 	const BYTE * b = (const BYTE *)to;
-	__m128 factor = _mm_set1_ps(t);
+	Vec4 factor = Splat(t);
 	for (UINT i = 0; i < count; i++) {
-		__m128 f = _mm_loadu_ps((const float *)a);
-		__m128 r = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(_mm_loadu_ps((const float *)b), f), factor), f);
+		Vec4 f = Load4(a);
+		Vec4 r = ((Load4(b) - f) * factor) + f;
 		MeshStore3(d, r);
 		a += stride;
 		b += stride;
@@ -1240,18 +1234,17 @@ void __cdecl InterpolateVertices(float *dest, const float *from, const float *to
 	BYTE * d = (BYTE *)dest;
 	const BYTE * a = (const BYTE *)from;
 	const BYTE * b = (const BYTE *)to;
-	__m128 factor = _mm_set1_ps(t);
+	Vec4 factor = Splat(t);
 	for (UINT i = 0; i < count; i++) {
-		__m128 fromPosition = _mm_loadu_ps((const float *)a);
-		__m128 toPosition = _mm_loadu_ps((const float *)b);
-		__m128 fromDirection = _mm_loadu_ps((const float *)(a + directionOffset));
-		__m128 toDirection = _mm_loadu_ps((const float *)(b + directionOffset));
-		_mm_prefetch((const char *)d, _MM_HINT_NTA);
-		__m128 position = _mm_add_ps(fromPosition, _mm_mul_ps(_mm_sub_ps(toPosition, fromPosition), factor));
-		__m128 direction = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(toDirection, fromDirection), factor), fromDirection);
-		float x = _mm_cvtss_f32(direction);
-		float y = _mm_cvtss_f32(_mm_shuffle_ps(direction, direction, 1));
-		float z = _mm_cvtss_f32(_mm_shuffle_ps(direction, direction, 2));
+		Vec4 fromPosition = Load4(a);
+		Vec4 toPosition = Load4(b);
+		Vec4 fromDirection = Load4(a + directionOffset);
+		Vec4 toDirection = Load4(b + directionOffset);
+		Vec4 position = fromPosition + ((toPosition - fromPosition) * factor);
+		Vec4 direction = ((toDirection - fromDirection) * factor) + fromDirection;
+		float x = direction.x;
+		float y = direction.y;
+		float z = direction.z;
 		float r = ReciprocalSqrt((x * x + y * y) + z * z);
 		MeshStore3(d, position);
 		float * out = (float *)(d + directionOffset);

@@ -16,7 +16,7 @@ read-only data; they are here, with the rest of CMGameGL.
 static DWORD g_prevPerfCount = 0;
 static UINT g_twoSecondFrameTimer = 0;
 
-#include <x86intrin.h>
+#include "vec4.h"
 
 // Address: 0x00154360
 // Status: matching
@@ -279,7 +279,7 @@ void __stdcall CMGameGL::WaitForVBlank(UINT mode) {
 // SSE rounding wrapper: the original is only CVTSS2SI and RET, like tint
 // in the vector math library, and follows MXCSR rounding mode.
 int ROUND(float value) {
-	return _mm_cvtss_si32(_mm_set_ss(value));
+	return RoundToInt(value);
 }
 
 // Address: 0x00154C20
