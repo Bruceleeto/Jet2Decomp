@@ -13,7 +13,7 @@ CC    := $(CROSS)gcc
 CXX   := $(CROSS)g++
 BUILD ?= build
 OPT   ?= -O1
-RENDERER ?= null
+RENDERER ?= gl
 
 # fold* and unwind_* only reproduce the original link (docs/layout.md); aliases and assembly are not GCC's.
 sources = $(shell find $(1) -type f \( -name '*.c' -o -name '*.cpp' \) ! -name 'fold*' ! -name 'unwind_*' | sort)
