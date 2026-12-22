@@ -903,13 +903,14 @@ void RenderDraw(D3DPRIMITIVETYPE type, UINT count, const void * vertices, UINT s
 void RenderSetStream(UINT stream, const void * vertices, UINT stride) { s_streams[stream & 3] = { (const BYTE *)vertices, stride }; }
 void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices) { Draw(Mode(type), count, s_streams, indices); }
 
+// On top of the scripted presses: a stick goes to whichever is pushed further, as a real one at rest is never quite 0
 void RendererPad(XINPUT_GAMEPAD * pad) {
 	pthread_mutex_lock(&s_padLock);
 	pad->wButtons |= s_pad.wButtons;
 	for (int i = 0; i < 8; i++) pad->bAnalogButtons[i] = std::max(pad->bAnalogButtons[i], s_pad.bAnalogButtons[i]);
-	if (s_pad.sThumbLX) pad->sThumbLX = s_pad.sThumbLX;
-	if (s_pad.sThumbLY) pad->sThumbLY = s_pad.sThumbLY;
-	if (s_pad.sThumbRX) pad->sThumbRX = s_pad.sThumbRX;
-	if (s_pad.sThumbRY) pad->sThumbRY = s_pad.sThumbRY;
+	if (abs(s_pad.sThumbLX) > abs(pad->sThumbLX)) pad->sThumbLX = s_pad.sThumbLX;
+	if (abs(s_pad.sThumbLY) > abs(pad->sThumbLY)) pad->sThumbLY = s_pad.sThumbLY;
+	if (abs(s_pad.sThumbRX) > abs(pad->sThumbRX)) pad->sThumbRX = s_pad.sThumbRX;
+	if (abs(s_pad.sThumbRY) > abs(pad->sThumbRY)) pad->sThumbRY = s_pad.sThumbRY;
 	pthread_mutex_unlock(&s_padLock);
 }
