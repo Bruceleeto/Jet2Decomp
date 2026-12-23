@@ -74,8 +74,15 @@ static uint32_t vertex_bytes = 768 * 1024;	/* kos_pvr_set_vertex_bytes */
 #define ISP_LIMIT      (ISP_BASE + BG_OFFSET)
 #define SET_END        (ISP_BASE + VERTEX_BYTES)          /* 0x104000 at 768K */
 #define FRAME_BYTES    (SCREEN_W * SCREEN_H * 2)
-static uint32_t frame32[2];        /* { SET_END, 0x400000 + SET_END } */
-#define TEX_BASE       (2 * (SET_END + FRAME_BYTES))     /* 0x334000 at 768K */
+/* vbuf_doublebuf_disabled: the frames follow the one buffer, whose 64-bit image
+ * is not doubled.  KOS puts it in the first half of VRAM, and both frames with
+ * the OPBs in the other, and textures start above the fuller half */
+static bool single_buffer;
+#define FRAME_BASE     (single_buffer ? (SET_END / 2 + 127) & ~127u : SET_END)
+#define KOS_HALF       (OL_BASE + ol_base_size * (1 + OPB_OVERFLOW) + 0x2000 + 2 * FRAME_BYTES)
+static uint32_t frame32[2];        /* { FRAME_BASE, 0x400000 + FRAME_BASE } */
+#define FRAMES_END     (2 * (FRAME_BASE + FRAME_BYTES))
+#define TEX_BASE       (single_buffer ? std::max(FRAMES_END, 2 * std::max(VERTEX_BYTES, (uint32_t)KOS_HALF)) : FRAMES_END)     /* 0x334000 at 768K */
 
 static uint8_t *vram;
 static pvr::PVR *hw;
@@ -536,6 +543,12 @@ extern "C" void kos_pvr_set_vertex_bytes(unsigned int bytes)
 		vertex_bytes = (bytes + 31) & ~31u;
 }
 
+/* pvr_init(vbuf_doublebuf_disabled).  Call before kos_pvr_init(). */
+extern "C" void kos_pvr_set_single_buffer(int enable)
+{
+	single_buffer = enable != 0;
+}
+
 extern "C" int kos_pvr_init(void)
 {
 	if (hw)
@@ -554,9 +567,9 @@ extern "C" int kos_pvr_init(void)
 		ol_base_size += opb_words[l] * 4 * NTILES;
 	next_opb_init = OL_BASE + ol_base_size;
 	ol_limit = OL_BASE + ol_base_size * (1 + OPB_OVERFLOW);
-	frame32[0] = SET_END;
-	frame32[1] = 0x400000u + SET_END;
-	if (SET_END + FRAME_BYTES > 0x400000u || TEX_BASE >= VRAM_SIZE) {
+	frame32[0] = FRAME_BASE;
+	frame32[1] = 0x400000u + FRAME_BASE;
+	if (FRAME_BASE + FRAME_BYTES > 0x400000u || TEX_BASE >= VRAM_SIZE) {
 		fprintf(stderr, "kos_pvr: a %u byte vertex buffer leaves no room\n", vertex_bytes);
 		return -1;
 	}

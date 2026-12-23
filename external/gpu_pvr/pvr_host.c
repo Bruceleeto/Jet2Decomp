@@ -143,6 +143,7 @@ int pvr_init( const pvr_init_params_t *params ) {
 	}
 	kos_pvr_set_presort( params && params->autosort_disabled );
 	kos_pvr_set_vertex_bytes( params ? params->vertex_buf_size : 0 );
+	kos_pvr_set_single_buffer( params && params->vbuf_doublebuf_disabled );
 	if ( kos_pvr_init() ) {
 		return -1;
 	}

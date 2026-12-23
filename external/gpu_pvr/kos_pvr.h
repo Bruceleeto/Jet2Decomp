@@ -8,6 +8,7 @@ int  kos_pvr_init(void);
 /* translucent list in submission order (KOS autosort_disabled); before init */
 void kos_pvr_set_presort(int enable);
 void kos_pvr_set_vertex_bytes(unsigned int bytes);
+void kos_pvr_set_single_buffer(int enable);
 void kos_pvr_shutdown(void);
 /* Copy the front buffer (the last completed non-RTT render) out as 24-bit
  * RGB rows of `stride` bytes.  Returns 0 if nothing has been rendered yet. */

@@ -87,7 +87,8 @@ all: $(TARGET)
 objects: $(OBJS) $(PLATFORM_O) $(MERGED_O)
 
 # KallistiOS's flags (its environ.sh), but not its optimisation
-KOS_MACHINE := -ml -m4-single -mfsrra -mfsca -ffunction-sections -fdata-sections -matomic-model=soft-gusa -ftls-model=local-exec \
+# -mno-ams: with that pass GCC 17 (20261118) reads the x of one vertex for another's, where two are multiplied into macl
+KOS_MACHINE := -ml -m4-single -mfsrra -mfsca -mno-ams -ffunction-sections -fdata-sections -matomic-model=soft-gusa -ftls-model=local-exec \
                -D__DREAMCAST__ -D_arch_dreamcast=1 -D_arch_sub_pristine=1 -isystem $(KOS_BASE)/include \
                -isystem $(KOS_BASE)/kernel/arch/dreamcast/include -isystem $(KOS_BASE)/addons/include
 dreamcast:

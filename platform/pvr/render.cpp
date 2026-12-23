@@ -24,7 +24,7 @@
 
 namespace {
 
-enum { WIDTH = 640, HEIGHT = 480, VERTEX_BUFFER = 1536 * 1024 };
+enum { WIDTH = 640, HEIGHT = 480, VERTEX_BUFFER = 2048 * 1024 };   // one, and not two of 1.5 MB: a frame waits for the last to be drawn
 enum { OPAQUE, PUNCH, BLENDED, LISTS };
 enum { PT_ALPHA_REF = 0x011C };   // a register that KallistiOS has no name for
 const pvr_list_t s_lists[LISTS] = { PVR_LIST_OP_POLY, PVR_LIST_PT_POLY, PVR_LIST_TR_POLY };
@@ -551,7 +551,7 @@ void DrawBatch(const Batch & batch) {
 void RenderStart(UINT width, UINT height) {
 	if (s_started) return;
 	if (!WindowOpen()) _exit(1);
-	pvr_init_params_t params = { { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16 }, VERTEX_BUFFER, 0, 0, 1, 3, 0 };
+	pvr_init_params_t params = { { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16 }, VERTEX_BUFFER, 0, 0, 1, 3, 1 };
 	if (pvr_init(&params)) _exit(1);
 	pvr_set_zclip(0);
 	PVR_SET(PT_ALPHA_REF, 0x80);
