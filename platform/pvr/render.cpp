@@ -625,10 +625,11 @@ bool OneRow(const Batch & batch, int stage) {
 
 }  // namespace
 
-// Shadows: not yet. What only marks the stencil is drawn as if it did not
+// Shadows: not yet. Their volumes keep all of what is behind them, and only mark the stencil
 bool DrawsNothing() {
 	const DWORD * rs = g_renderStates;
-	return (rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101);
+	bool keeps = rs[D3DRS_ALPHABLENDENABLE] && rs[D3DRS_SRCBLEND] == D3DBLEND_ZERO && rs[D3DRS_DESTBLEND] == D3DBLEND_ONE && rs[D3DRS_BLENDOP] == 0x8006 /* add */;
+	return (keeps && !(rs[D3DRS_ZENABLE] && rs[D3DRS_ZWRITEENABLE])) || (rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101);
 }
 
 void DrawBatch(const Batch & batch) {
