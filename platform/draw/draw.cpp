@@ -216,6 +216,11 @@ void StagePasses(std::vector<Pass> & passes) {
 
 // ---- drawing ----
 
+// JSRF_NOPROGRAMS=1, a test: without what a vertex program draws, which is the characters and what else moves with bones
+bool Unwanted() {
+	static const bool none = getenv("JSRF_NOPROGRAMS") != NULL;
+	return none && s_vertexShader & 1;
+}
 struct Place { float at[4]; };
 // which: the vertices that the indices are the places of, or NULL
 void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const WORD * indices, const WORD * which = NULL, UINT whichCount = 0) {
@@ -223,7 +228,7 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	static std::vector<Place> places;
 	static std::vector<WORD> own;
 	static std::vector<Pass> passes;
-	if (!count) return;
+	if (!count || Unwanted()) return;
 	PROFILE(PROFILE_DRAWS);
 	const VertexProgram * program = s_vertexShader & 1 ? s_handles[s_vertexShader >> 4 & 0xFFF].vertex : NULL;
 	bool transformed = !program && (s_vertexShader & 0xE) == 4;
@@ -368,6 +373,7 @@ void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices) {
 // A piece at a time, for less memory: a vertex takes nine times as much on its way as in its mesh
 void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, UINT first) {
 	PROFILE(PROFILE_UNPACK);
+	if (Unwanted()) return;
 	enum { PIECE = 3072 };               // indices: even, for strips, and of whole triangles
 	static WORD seen[PIECE * 2 + 8];
 	static std::vector<WORD> place;      // of each of the mesh's vertices among those used, between the least and the greatest
