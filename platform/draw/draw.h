@@ -43,6 +43,35 @@ struct Batch {
 void DrawBatch(const Batch & batch);
 extern const bool g_packVertices;   // whether meshes are kept packed (pack.cpp)
 
+enum { SETS = 4, FLOATS = 3 + SETS * 2 };
+// A packed mesh's header (pack.cpp), before its vertices: a position's 3 numbers, a normal's 2, the colours, the coordinates that differ
+struct Packed {
+	uint32_t format, stride, whole, count;   // Direct3D's format; the bytes of a packed vertex, and of one of Direct3D's
+	float origin[FLOATS], step[FLOATS];      // of the position, then of the coordinates; step 0: the same in all
+	uint32_t unused[6];
+};
+
+// A block of a list's triangles in view: a byte each from a base, or two
+struct BlockInView {
+	const BYTE * narrow;
+	const WORD * wide;       // instead, if not NULL
+	UINT base, count;        // of indices
+	bool inside;             // wholly in the picture: nothing to cut or leave out
+};
+void EachInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX & clip, void (* draw)(const BlockInView & block));
+
+// Scenery: a packed list whose vertices have nothing that differs but a position and coordinates, which are taken as they are.
+// Whether the renderer drew it; what it does not know is drawn as all else.
+struct Scenery {
+	const Packed * mesh;
+	const void * indices;
+	UINT first, count;
+	const D3DMATRIX * clip;
+	const Pass * passes;
+	size_t passCount;
+};
+bool DrawScenery(const Scenery & s);
+
 UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX * clip, WORD * out);
 
 extern D3DTexture * g_bound[4];

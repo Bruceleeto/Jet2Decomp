@@ -214,12 +214,35 @@ void StagePasses(std::vector<Pass> & passes) {
 	passes.insert(passes.end(), over.begin(), over.end());
 }
 
+void MakePasses(std::vector<Pass> & passes) {
+	passes.clear();
+	if (s_pixelProgram) ProgramPasses(passes);
+	else StagePasses(passes);
+}
+void Untextured(std::vector<Pass> & passes) {
+	for (Pass & p : passes)
+		if (p.stage >= 0 && !g_bound[p.stage]) p.stage = -1, p.rgb = p.alpha = SOURCE_COLOUR;
+}
+
 // ---- drawing ----
 
 // JSRF_NOPROGRAMS=1, a test: without what a vertex program draws, which is the characters and what else moves with bones
 bool Unwanted() {
 	static const bool none = getenv("JSRF_NOPROGRAMS") != NULL;
 	return none && s_vertexShader & 1;
+}
+// Most of what is seen: not lit, no colours of its own, no fog, and coordinates that nothing is done to
+bool DrawAsScenery(UINT count, const void * indices, UINT first, const D3DMATRIX & clip) {
+	static std::vector<Pass> passes;
+	const DWORD * rs = g_renderStates;
+	const Packed * mesh = (const Packed *)s_streams[0].data;
+	if (rs[D3DRS_LIGHTING] || rs[D3DRS_FOGENABLE] || !rs[D3DRS_ZENABLE] || mesh->format & 0xC0) return false;
+	MakePasses(passes);
+	Untextured(passes);
+	for (const Pass & p : passes)
+		if (p.stage >= 0 && (g_stageStates[p.stage][D3DTSS_TEXCOORDINDEX] >> 16 || g_stageStates[p.stage][D3DTSS_TEXTURETRANSFORMFLAGS])) return false;
+	Scenery s = { mesh, indices, first, count, &clip, passes.data(), passes.size() };
+	return DrawScenery(s);
 }
 struct Place { float at[4]; };
 // which: the vertices that the indices are the places of, or NULL
@@ -246,12 +269,9 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	g_triangles += type == D3DPT_TRIANGLELIST ? count / 3 : type == D3DPT_QUADLIST ? count / 2 : type >= D3DPT_TRIANGLESTRIP ? count - std::min(count, 2u) : 0;
 	const DWORD * rs = g_renderStates;
 	bool sprites = type == D3DPT_POINTLIST && rs[D3DRS_POINTSPRITEENABLE];
-	passes.clear();
-	if (s_pixelProgram) ProgramPasses(passes);
-	else StagePasses(passes);
+	MakePasses(passes);
 	if (sprites && g_bound[3]) passes.assign(1, MakePass(3, SOURCE_PRODUCT, SOURCE_PRODUCT, BLEND_DRAW, DIFFUSE, { 1, 1 }));
-	for (Pass & p : passes)
-		if (p.stage >= 0 && !g_bound[p.stage]) p.stage = -1, p.rgb = p.alpha = SOURCE_COLOUR;
+	Untextured(passes);
 	UINT stages = 0;
 	for (const Pass & p : passes)
 		if (p.stage >= 0) stages |= 1 << p.stage;
@@ -382,6 +402,7 @@ void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, U
 	D3DMATRIX clip;
 	bool fixed = !(s_vertexShader & 1);  // a program may move them anywhere
 	if (fixed) ClipMatrix(&clip);
+	if (fixed && type == D3DPT_TRIANGLELIST && DrawAsScenery(total, indices, first, clip)) return;
 	UINT rest = type == D3DPT_TRIANGLESTRIP ? 2 : 0;   // the next piece begins with the last two
 	for (UINT at = 0; at + rest < total; at += PIECE) {
 		UINT count = UnpackInView(indices, first + at, std::min(total - at, PIECE + rest), packed, fixed ? &clip : NULL, seen);

@@ -9,6 +9,7 @@ enum ProfileSection {
 	PROFILE_DRAWS,      // a draw's passes, but the below
 	PROFILE_POINTS,     // places in the picture, then each pass's colours, fog and coordinates
 	PROFILE_STRIPS,     // its triangles: culled, cut, and made into strips
+	PROFILE_SCENERY,    // scenery, all of it (platform/pvr/scenery.inc)
 	PROFILE_TEXTURES,   // made and put in video memory
 	PROFILE_SUBMIT,     // the lists to the chip
 	PROFILE_WAIT,       // for the chip to finish the last frame

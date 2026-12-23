@@ -13,6 +13,7 @@
 #include <unistd.h>
 #ifdef __DREAMCAST__
 #include <malloc.h>
+#include <dc/matrix.h>
 #endif
 #include <algorithm>
 #include <vector>
@@ -370,12 +371,19 @@ bool Solid(const Batch & batch, const Pass & p) {
 	return true;
 }
 
-// shades: a second texture of which one row is used, and is only a shade for each angle to the light, taken at the vertices
-void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * shades, int shadeStage) {
+// How the chip draws a pass, and in which list
+struct Look {
+	pvr_poly_hdr_t header;
+	int list;
+	const PvrTexture * texture;
+	bool holes;                      // in the texture
+	bool opaqueBlend;                // the states blend, but as it is it need not
+};
+// solid: whether nothing but its texture makes any of it transparent, asked only when it matters
+template <class SOLID> void MakeLook(Look & look, const Pass & p, bool later, bool program, SOLID solid) {
 	const DWORD * rs = g_renderStates;
-	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0, shine = rs[D3DRS_SPECULARENABLE] != 0;
+	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0;
 	bool depth = rs[D3DRS_ZENABLE] != 0, tested = rs[D3DRS_ALPHATESTENABLE] && (rs[D3DRS_ALPHAREF] & 255) > 0;
-	bool fogged = rs[D3DRS_FOGENABLE] != 0;
 	const PvrTexture * texture = p.stage >= 0 ? PvrUse(g_bound[p.stage]) : NULL;
 	bool holes = texture && texture->alpha && p.alpha != SOURCE_COLOUR;
 	// what a blend that keeps nothing behind draws is opaque
@@ -383,7 +391,7 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	// holes that are there or not, in something else solid: the chip's own list for those, which has the depth right
 	bool usual = rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA && rs[D3DRS_BLENDOP] != 0x800B;
 	if (blended && holes && usual && p.blend == BLEND_DRAW && depth && rs[D3DRS_ZWRITEENABLE] && rs[D3DRS_ALPHATESTENABLE]
-			&& (texture->format & 7 << 27) == PVR_TXRFMT_ARGB1555 && Solid(batch, p)) blended = false, tested = true;
+			&& (texture->format & 7 << 27) == PVR_TXRFMT_ARGB1555 && solid()) blended = false, tested = true;
 	int list = p.blend != BLEND_DRAW || blended ? BLENDED : holes && tested ? PUNCH : OPAQUE;
 	// what is drawn over everything after something blended must be blended too, to come after it
 	if (list != BLENDED && !depth && !s_scene.list[BLENDED].empty()) list = BLENDED;
@@ -398,7 +406,7 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	c.depth.comparison = later ? PVR_DEPTHCMP_GEQUAL : depth ? Compare(rs[D3DRS_ZFUNC]) : list == BLENDED ? PVR_DEPTHCMP_GEQUAL : PVR_DEPTHCMP_ALWAYS;
 	// where the test leaves holes in something blended the chip would write their depth too, so it writes none. But without
 	// the test so did the Xbox, and a model needs its own depth more than its holes
-	c.depth.write = depth && rs[D3DRS_ZWRITEENABLE] && !later && !(list == BLENDED && holes && rs[D3DRS_ALPHATESTENABLE] && !batch.program) ? PVR_DEPTHWRITE_ENABLE : PVR_DEPTHWRITE_DISABLE;
+	c.depth.write = depth && rs[D3DRS_ZWRITEENABLE] && !later && !(list == BLENDED && holes && rs[D3DRS_ALPHATESTENABLE] && !program) ? PVR_DEPTHWRITE_ENABLE : PVR_DEPTHWRITE_DISABLE;
 	if (texture) {
 		const DWORD * t = g_stageStates[p.stage];
 		c.txr.env = p.rgb == SOURCE_DECAL ? PVR_TXRENV_DECAL : PVR_TXRENV_MODULATEALPHA;
@@ -422,9 +430,34 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	case BLEND_ADD: c.blend.dst = PVR_BLEND_ONE; break;
 	case BLEND_OVER: c.blend.src = PVR_BLEND_SRCALPHA; c.blend.dst = PVR_BLEND_INVSRCALPHA; break;
 	}
-	pvr_poly_hdr_t header;
+	pvr_poly_hdr_t & header = look.header;
 	memset(&header, 0, sizeof header);
 	pvr_poly_compile(&header, &c);
+	look.list = list, look.texture = texture, look.holes = holes, look.opaqueBlend = !blended;
+}
+// The list goes on with it
+void BeginLook(const Look & look) {
+	CommandList & list = s_scene.list[look.list];
+	if (!memcmp(&look.header, &s_scene.header[look.list], sizeof look.header)) return;
+	// one that nothing was drawn with is not needed
+	if (!list.empty() && (list.back().header.cmd & 0xE0000000) == 0x80000000) list.pop_back();
+	Command h;
+	h.header = look.header;
+	list.push_back(h);
+	s_scene.header[look.list] = look.header;
+}
+
+// shades: a second texture of which one row is used, and is only a shade for each angle to the light, taken at the vertices
+void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * shades, int shadeStage) {
+	const DWORD * rs = g_renderStates;
+	const bool blendState = rs[D3DRS_ALPHABLENDENABLE] != 0, shine = rs[D3DRS_SPECULARENABLE] != 0;
+	const bool depth = rs[D3DRS_ZENABLE] != 0, fogged = rs[D3DRS_FOGENABLE] != 0;
+	Look look;
+	MakeLook(look, p, later, batch.program, [&]() { return Solid(batch, p); });
+	const int list = look.list;
+	const PvrTexture * texture = look.texture;
+	const bool holes = look.holes;
+	const bool blended = blendState && !look.opaqueBlend;
 
 	float width = TargetWidth(), height = TargetHeight();
 	Output o = { &s_scene.list[list], width / 2, height / 2, width / 2, height / 2, s_scene.layer, !depth };
@@ -503,14 +536,7 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	}
 	PROFILE(PROFILE_STRIPS);
 
-	if (memcmp(&header, &s_scene.header[list], sizeof header)) {
-		// one that nothing was drawn with is not needed
-		if (!o.list->empty() && (o.list->back().header.cmd & 0xE0000000) == 0x80000000) o.list->pop_back();
-		Command h;
-		h.header = header;
-		o.list->push_back(h);
-		s_scene.header[list] = header;
-	}
+	BeginLook(look);
 
 	const std::vector<UINT> & strips = s_shape.strips;
 	for (size_t n = 0; n < strips.size(); n++) {
@@ -682,6 +708,8 @@ void DrawBatch(const Batch & batch) {
 	}
 }
 
+#include "scenery.inc"
+
 void RenderStart(UINT width, UINT height) {
 	if (s_started) return;
 	if (!WindowOpen()) _exit(1);
@@ -706,7 +734,7 @@ void RenderSwap(DWORD flags) {
 	static UINT draws, triangles, vertices, shaded;       // what the sums were after the last frame, as DrawTimes may begin them again
 	UINT frameDraws = g_draws - draws, frameVertices = g_drawn - vertices;
 #endif
-	if (flags != 2) DrawTimes(), PvrTimes();
+	if (flags != 2) DrawTimes(), PvrTimes(), s_frame++;
 	if (flags != 4) {
 		D3DTexture * target = s_target;
 		if (target) RenderSetTarget(NULL);

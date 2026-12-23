@@ -19,7 +19,7 @@ namespace {
 
 const int GAME = PROFILE_SECTIONS, SECTIONS = GAME + 1;   // GAME: under no mark
 const char * const s_names[SECTIONS] = { "unpack meshes", "vertices, fixed", "vertices, programs", "draws, the rest", "points of passes",
-	"triangles to strips", "textures", "send to the PVR", "wait for the PVR", "wait for the TV", "profiler", "game, engine, sound" };
+	"triangles to strips", "scenery", "textures", "send to the PVR", "wait for the PVR", "wait for the TV", "profiler", "game, engine, sound" };
 
 // ---- the sections ----
 

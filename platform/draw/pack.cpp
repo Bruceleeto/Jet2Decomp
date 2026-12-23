@@ -10,12 +10,6 @@
 #include "draw.h"
 
 namespace {
-enum { SETS = 4, FLOATS = 3 + SETS * 2 };
-struct Packed {
-	uint32_t format, stride, whole, count;   // Direct3D's format; the bytes of a packed vertex, and of one of Direct3D's
-	float origin[FLOATS], step[FLOATS];      // of the position, then of the coordinates; step 0: the same in all
-	uint32_t unused[6];
-};
 static_assert(sizeof(Packed) % 32 == 0, "the vertices are to start on a cache line");
 
 struct Format {
@@ -261,36 +255,86 @@ void DrawBudget() {
 	s_blocksKept = 0;
 }
 
+namespace {
+// The picture's edges, on the grid of the blocks' boxes
+struct Planes {
+	float at[6][4], size[6][3];   // left, right, bottom, top, near, far
+	void Set(const Packed & p, const D3DMATRIX & clip) {
+		float m[4][4];
+		for (int k = 0; k < 4; k++) {
+			m[3][k] = clip.m[3][k];
+			for (int axis = 0; axis < 3; axis++) m[axis][k] = clip.m[axis][k] * p.step[axis] * 256, m[3][k] += clip.m[axis][k] * p.origin[axis];
+		}
+		for (int i = 0; i < 4; i++) {
+			const float * c = m[i], all[6] = { c[3] + c[0], c[3] - c[0], c[3] + c[1], c[3] - c[1], c[2], c[3] - c[2] };
+			for (int k = 0; k < 6; k++) {
+				at[k][i] = all[k];
+				if (i < 3) size[k][i] = fabsf(all[k]);
+			}
+		}
+	}
+};
+enum { OUTSIDE, CROSSING, INSIDE };
+// Of a block's triangles from index `from` to `end`
+int Seen(const Packed & p, const Block & b, UINT from, UINT end, bool strip, const D3DMATRIX & clip, const Planes & planes) {
+	float middle[3], half[3];
+	for (int k = 0; k < 3; k++) half[k] = ((int)b.high[k] + 1 - (int)b.low[k]) * 0.5f, middle[k] = (int)b.low[k] + half[k];
+	int seen = INSIDE;
+	for (int k = 0; k < 6; k++) {
+		const float * at = planes.at[k], * size = planes.size[k];
+		float here = at[0] * middle[0] + at[1] * middle[1] + at[2] * middle[2] + at[3];
+		float reach = size[0] * half[0] + size[1] * half[1] + size[2] * half[2];
+		if (here + reach < 0) return OUTSIDE;
+		if (k < 5 && here < reach * 1.0001f) seen = CROSSING;   // far ones are not cut
+	}
+	if (!s_most) return seen;
+	float low[2] = { 1e30f, 1e30f }, high[2] = { -1e30f, -1e30f }, near = 1e30f, far = -1e30f;
+	for (int corner = 0; corner < 8; corner++) {
+		float v[3], c[4];
+		for (int k = 0; k < 3; k++) v[k] = p.origin[k] + ((corner >> k & 1 ? b.high[k] + 1 : b.low[k]) << 8) * p.step[k];
+		for (int k = 0; k < 4; k++) c[k] = v[0] * clip.m[0][k] + v[1] * clip.m[1][k] + v[2] * clip.m[2][k] + clip.m[3][k];
+		for (int k = 0; k < 2; k++) low[k] = std::min(low[k], c[k]), high[k] = std::max(high[k], c[k]);
+		near = std::min(near, c[3]), far = std::max(far, c[3]);
+	}
+	UINT triangles = ((&b)[1].first - b.first) / (strip ? 1 : 3);
+	int size = SIZES - 1;
+	if (near > 0 && far > near && triangles) {
+		float x = (high[0] - low[0]) / near, y = (high[1] - low[1]) / near;
+		size = SizeOf((x * x + y * y) / triangles);
+	}
+	UINT here = (std::min((UINT)(&b)[1].first, end) - from) / (strip ? 1 : 3);   // a draw may be of only some of them
+	s_ofSize[size] += here;
+	if (size < s_least) return OUTSIDE;
+	s_blocksKept += here;
+	return seen;
+}
+}  // namespace
+
+void EachInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX & clip, void (* draw)(const BlockInView & block)) {
+	const Packed & p = *(const Packed *)vertices;
+	Planes planes;
+	planes.Set(p, clip);
+	const Block * b = Holding(packed, first);
+	const BYTE * data = (const BYTE *)(First(packed) + ((const Blocks *)packed)->count + 1);
+	for (UINT i = first, end = first + count; i < end; b++) {
+		UINT from = i;
+		i = std::min((UINT)b[1].first, end);
+		int seen = Seen(p, *b, from, end, false, clip, planes);
+		if (seen == OUTSIDE) continue;
+		BlockInView in = { data + b->at + (from - b->first), NULL, b->base, i - from, seen == INSIDE };
+		if (b->wide) in.wide = (const WORD *)(data + b->at) + (from - b->first);
+		draw(in);
+	}
+}
+
 // Those of the triangles in view, of `count` indices from `first` on; clip: from the mesh to the picture, NULL to keep all
 UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX * clip, WORD * out) {
 	const Packed & p = *(const Packed *)vertices;
 	bool strip = ((const Blocks *)packed)->strip;
 	UINT end = first + count - (strip ? 2 : 0), made = 0;   // of the indices that begin a triangle
-	auto outside = [&](const Block & b, UINT from) {
-		UINT all = 63;
-		float low[2] = { 1e30f, 1e30f }, high[2] = { -1e30f, -1e30f }, near = 1e30f, far = -1e30f;
-		for (int corner = 0; corner < 8 && (all || s_most); corner++) {
-			float v[3], c[4];
-			for (int k = 0; k < 3; k++) v[k] = p.origin[k] + ((corner >> k & 1 ? b.high[k] + 1 : b.low[k]) << 8) * p.step[k];
-			for (int k = 0; k < 4; k++) c[k] = v[0] * clip->m[0][k] + v[1] * clip->m[1][k] + v[2] * clip->m[2][k] + clip->m[3][k];
-			all &= (c[0] < -c[3]) | (c[0] > c[3]) << 1 | (c[1] < -c[3]) << 2 | (c[1] > c[3]) << 3 | (c[2] < 0) << 4 | (c[2] > c[3]) << 5;
-			if (!s_most) continue;
-			for (int k = 0; k < 2; k++) low[k] = std::min(low[k], c[k]), high[k] = std::max(high[k], c[k]);
-			near = std::min(near, c[3]), far = std::max(far, c[3]);
-		}
-		if (all || !s_most) return all != 0;
-		UINT triangles = ((&b)[1].first - b.first) / (strip ? 1 : 3);
-		int size = SIZES - 1;
-		if (near > 0 && far > near && triangles) {
-			float x = (high[0] - low[0]) / near, y = (high[1] - low[1]) / near;
-			size = SizeOf((x * x + y * y) / triangles);
-		}
-		UINT here = (std::min((UINT)(&b)[1].first, end) - from) / (strip ? 1 : 3);   // a draw may be of only some of them
-		s_ofSize[size] += here;
-		if (size < s_least) return true;
-		s_blocksKept += here;
-		return false;
-	};
+	Planes planes;
+	if (clip) planes.Set(p, *clip);
+	auto outside = [&](const Block & b, UINT from) { return Seen(p, b, from, end, strip, *clip, planes) == OUTSIDE; };
 	const Block * b = Holding(packed, first);
 	for (UINT i = first; i < end;) {
 		UINT from = i;
