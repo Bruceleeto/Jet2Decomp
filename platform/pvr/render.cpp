@@ -13,7 +13,6 @@
 #include <unistd.h>
 #ifdef __DREAMCAST__
 #include <malloc.h>
-#include <dc/matrix.h>
 #endif
 #include <algorithm>
 #include <vector>
@@ -21,50 +20,23 @@
 #include "../profile.h"
 #include "../draw/draw.h"
 #include "../texture.h"
-#include "texture.h"
+#include "scene.h"
 #include "window.h"
+
+using namespace pvr;
+namespace pvr {
+bool g_started;
+Scene g_scene;
+UINT g_frame;
+float g_zScale = 1, g_zOffset = -1;
+}
 
 namespace {
 
 enum { WIDTH = 640, HEIGHT = 480, VERTEX_BUFFER = 2048 * 1024 };   // one, and not two of 1.5 MB: a frame waits for the last to be drawn
-enum { OPAQUE, PUNCH, BLENDED, LISTS };
 enum { PT_ALPHA_REF = 0x011C };   // a register that KallistiOS has no name for
 const pvr_list_t s_lists[LISTS] = { PVR_LIST_OP_POLY, PVR_LIST_PT_POLY, PVR_LIST_TR_POLY };
 
-union Command { pvr_vertex_t vertex; pvr_poly_hdr_t header; };
-// Commands in blocks, which are kept for the next frame: a vector would need three times its size while it grows
-class CommandList {
-	enum { BLOCK = 1024 };
-	std::vector<Command *> blocks;
-	size_t count = 0;
-public:
-	size_t size() const { return count; }
-	bool empty() const { return !count; }
-	Command & operator[](size_t i) { return blocks[i / BLOCK][i % BLOCK]; }
-	Command & back() { return (*this)[count - 1]; }
-	Command & Add() {
-		if (count == blocks.size() * BLOCK) {
-			void * memory;
-			if (posix_memalign(&memory, 32, BLOCK * sizeof(Command))) abort();
-			blocks.push_back((Command *)memory);
-		}
-		return (*this)[count++];
-	}
-	void push_back(const Command & c) { Copy(Add(), c); }
-	// by words: a copy of the whole is a call on the SH4
-	static void Copy(Command & out, const Command & c) {
-		uint32_t * to = (uint32_t *)&out;
-		const uint32_t * from = (const uint32_t *)&c;
-		for (int i = 0; i < 8; i += 4) to[i] = from[i], to[i + 1] = from[i + 1], to[i + 2] = from[i + 2], to[i + 3] = from[i + 3];
-	}
-	void pop_back() { count--; }
-	void resize(size_t less) { count = less; }
-	void clear() { count = 0; }
-	void swap(CommandList & other) { blocks.swap(other.blocks), std::swap(count, other.count); }
-	void Submit(size_t commands) {
-		for (size_t i = 0; i < commands; i += BLOCK) pvr_prim(blocks[i / BLOCK], std::min(commands - i, (size_t)BLOCK) * sizeof(Command));
-	}
-};
 struct CommandArray {
 	Command * data = NULL;
 	size_t size = 0;
@@ -75,32 +47,21 @@ struct CommandArray {
 		if (posix_memalign((void **)&data, 32, size * sizeof(Command))) abort();
 	}
 };
-struct Scene {
-	CommandList list[LISTS];
-	pvr_poly_hdr_t header[LISTS];    // the last of each list
-	bool drawn;                      // anything since the last clear
-	float layer;                     // what depths are multiplied by
-	DWORD background;
-};
-
-bool s_started;
-Scene s_scene;
 D3DTexture * s_target;               // NULL: the screen
 D3DVIEWPORT8 & s_viewport = g_vertexState.viewport;
 UINT s_mostBytes, s_dropped;         // of vertices in a frame
 UINT s_sent;                         // vertices, since the last frame
-float s_zScale = 1, s_zOffset = -1;  // z/w = scale + offset/w of the last perspective drawn
 
 const float LAYER = 1 << 20;
 
 void NewScene() {
 	for (int i = 0; i < LISTS; i++) {
-		s_scene.list[i].clear();
-		memset(&s_scene.header[i], 0, sizeof s_scene.header[i]);
+		g_scene.list[i].clear();
+		memset(&g_scene.header[i], 0, sizeof g_scene.header[i]);
 	}
-	s_scene.drawn = false;
-	s_scene.layer = 1;
-	s_scene.background = 0;
+	g_scene.drawn = false;
+	g_scene.layer = 1;
+	g_scene.background = 0;
 }
 
 // The whole strips there is room for
@@ -112,9 +73,9 @@ size_t Fitting(CommandList & list, size_t room) {
 
 void FinishScene() {
 	UINT bytes = 0;
-	for (const auto & list : s_scene.list) bytes += list.size() * sizeof(Command);
+	for (const auto & list : g_scene.list) bytes += list.size() * sizeof(Command);
 	s_mostBytes = std::max(s_mostBytes, bytes);
-	DWORD b = s_scene.background;
+	DWORD b = g_scene.background;
 	pvr_set_bg_color((b >> 16 & 255) / 255.0f, (b >> 8 & 255) / 255.0f, (b & 255) / 255.0f);
 	{
 		PROFILE(PROFILE_WAIT);
@@ -134,12 +95,12 @@ void FinishScene() {
 	if (profiler) room -= PROFILER_BYTES;
 #endif
 	for (int i = 0; i < LISTS; i++) {
-		size_t bytes = s_scene.list[i].size() * sizeof(Command);
-		if (bytes > room) s_dropped += bytes - room, bytes = Fitting(s_scene.list[i], room);
+		size_t bytes = g_scene.list[i].size() * sizeof(Command);
+		if (bytes > room) s_dropped += bytes - room, bytes = Fitting(g_scene.list[i], room);
 		s_sent += bytes / sizeof(Command);
 		if (!bytes && !(profiler && i == BLENDED)) continue;
 		pvr_list_begin(s_lists[i]);
-		s_scene.list[i].Submit(bytes / sizeof(Command));
+		g_scene.list[i].Submit(bytes / sizeof(Command));
 #ifdef __DREAMCAST__
 		if (profiler && i == BLENDED) ProfilerDraw();
 #endif
@@ -153,30 +114,12 @@ void FinishScene() {
 
 // ---- triangles ----
 
-struct Point {
-	float x, y, z, w;    // clip space
-	float u, v;
-	float colour[4], added[3];
-};
-
 Point Between(const Point & a, const Point & b, float t) {
 	Point r;
 	const float * from = &a.x, * to = &b.x;
 	for (size_t i = 0; i < sizeof(Point) / 4; i++) (&r.x)[i] = from[i] + (to[i] - from[i]) * t;
 	return r;
 }
-
-struct Output {
-	CommandList * list;
-	float middleX, middleY, scaleX, scaleY;    // of the target's texels
-	float layer;
-	bool flat;                                 // the depth is not the vertex's
-	float flatDepth;
-	float limits[4];                           // of the viewport in clip space, when it is not the whole target
-	bool solid, addsNone;                      // alpha is 1, and nothing is added, at every vertex
-};
-
-inline DWORD Byte(float x) { return x <= 0 ? 0 : x >= 1 ? 255 : (int)(x * 255 + 0.5f); }
 
 // How far inside each edge of the picture: the near one first
 float Inside(const Output & o, const Point & p, int edge) {
@@ -195,11 +138,6 @@ inline int Outside(const float * limits, const float * p) {
 		| (y - limits[2] * w < 0) << 4 | (limits[3] * w - y < 0) << 5;
 }
 
-// What a vertex is painted with, as the chip takes it
-inline void Paint(const Output & o, const float * colour, const float * added, pvr_vertex_t & v) {
-	v.argb = (o.solid ? 255u : Byte(colour[3])) << 24 | Byte(colour[0]) << 16 | Byte(colour[1]) << 8 | Byte(colour[2]);
-	v.oargb = o.addsNone ? 0 : Byte(added[0]) << 16 | Byte(added[1]) << 8 | Byte(added[2]);
-}
 void Emit(const Output & o, const Point & p, bool last) {
 	pvr_vertex_t & v = o.list->Add().vertex;
 	float over = 1 / p.w;
@@ -212,6 +150,8 @@ void Emit(const Output & o, const Point & p, bool last) {
 	Paint(o, p.colour, p.added, v);
 }
 
+}  // namespace
+namespace pvr {
 void Clipped(const Output & o, const Point * corners, int edges) {
 	Point a[12], b[12];
 	int count = 3;
@@ -237,6 +177,8 @@ void Clipped(const Output & o, const Point * corners, int edges) {
 		Emit(o, a[i], low > high);
 	}
 }
+}
+namespace {
 
 // Every shape as strips, of slots, before anything but the positions is known: only what is left in them is shaded, once for
 // all passes. A strip ends where a triangle leaves the picture, or shares no edge with the one before.
@@ -346,8 +288,10 @@ pvr_depthcmp_mode_t Compare(DWORD function) {
 	}
 }
 
-UINT TargetWidth() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->width : WIDTH; }
-UINT TargetHeight() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->height : HEIGHT; }
+}  // namespace
+UINT pvr::TargetWidth() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->width : WIDTH; }
+UINT pvr::TargetHeight() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->height : HEIGHT; }
+namespace {
 
 // What the passes of a batch share
 struct Shape {
@@ -358,7 +302,9 @@ struct Shape {
 	float limits[4];
 } s_shape;
 
-float DepthBias() { return 1 + (int)g_renderStates[D3DRS_ZBIAS] * 2e-4f; }
+}  // namespace
+float pvr::DepthBias() { return 1 + (int)g_renderStates[D3DRS_ZBIAS] * 2e-4f; }
+namespace {
 
 // Whether nothing but its texture makes any of it transparent
 bool Solid(const Batch & batch, const Pass & p) {
@@ -371,16 +317,10 @@ bool Solid(const Batch & batch, const Pass & p) {
 	return true;
 }
 
-// How the chip draws a pass, and in which list
-struct Look {
-	pvr_poly_hdr_t header;
-	int list;
-	const PvrTexture * texture;
-	bool holes;                      // in the texture
-	bool opaqueBlend;                // the states blend, but as it is it need not
-};
-// solid: whether nothing but its texture makes any of it transparent, asked only when it matters
-template <class SOLID> void MakeLook(Look & look, const Pass & p, bool later, bool program, SOLID solid) {
+}  // namespace
+namespace pvr {
+void MakeLook(Look & look, const Pass & p, bool later, const Batch * batch) {
+	const bool program = batch && batch->program;
 	const DWORD * rs = g_renderStates;
 	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0;
 	bool depth = rs[D3DRS_ZENABLE] != 0, tested = rs[D3DRS_ALPHATESTENABLE] && (rs[D3DRS_ALPHAREF] & 255) > 0;
@@ -391,10 +331,10 @@ template <class SOLID> void MakeLook(Look & look, const Pass & p, bool later, bo
 	// holes that are there or not, in something else solid: the chip's own list for those, which has the depth right
 	bool usual = rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA && rs[D3DRS_BLENDOP] != 0x800B;
 	if (blended && holes && usual && p.blend == BLEND_DRAW && depth && rs[D3DRS_ZWRITEENABLE] && rs[D3DRS_ALPHATESTENABLE]
-			&& (texture->format & 7 << 27) == PVR_TXRFMT_ARGB1555 && solid()) blended = false, tested = true;
+			&& (texture->format & 7 << 27) == PVR_TXRFMT_ARGB1555 && (batch ? Solid(*batch, p) : p.opacity.factor >= 0.99f)) blended = false, tested = true;
 	int list = p.blend != BLEND_DRAW || blended ? BLENDED : holes && tested ? PUNCH : OPAQUE;
 	// what is drawn over everything after something blended must be blended too, to come after it
-	if (list != BLENDED && !depth && !s_scene.list[BLENDED].empty()) list = BLENDED;
+	if (list != BLENDED && !depth && !g_scene.list[BLENDED].empty()) list = BLENDED;
 
 	pvr_poly_cxt_t c;
 	if (texture) pvr_poly_cxt_txr(&c, s_lists[list], texture->format, texture->width, texture->height, texture->memory, PVR_FILTER_BILINEAR);
@@ -437,15 +377,17 @@ template <class SOLID> void MakeLook(Look & look, const Pass & p, bool later, bo
 }
 // The list goes on with it
 void BeginLook(const Look & look) {
-	CommandList & list = s_scene.list[look.list];
-	if (!memcmp(&look.header, &s_scene.header[look.list], sizeof look.header)) return;
+	CommandList & list = g_scene.list[look.list];
+	if (!memcmp(&look.header, &g_scene.header[look.list], sizeof look.header)) return;
 	// one that nothing was drawn with is not needed
 	if (!list.empty() && (list.back().header.cmd & 0xE0000000) == 0x80000000) list.pop_back();
 	Command h;
 	h.header = look.header;
 	list.push_back(h);
-	s_scene.header[look.list] = look.header;
+	g_scene.header[look.list] = look.header;
 }
+}
+namespace {
 
 // shades: a second texture of which one row is used, and is only a shade for each angle to the light, taken at the vertices
 void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * shades, int shadeStage) {
@@ -453,16 +395,16 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	const bool blendState = rs[D3DRS_ALPHABLENDENABLE] != 0, shine = rs[D3DRS_SPECULARENABLE] != 0;
 	const bool depth = rs[D3DRS_ZENABLE] != 0, fogged = rs[D3DRS_FOGENABLE] != 0;
 	Look look;
-	MakeLook(look, p, later, batch.program, [&]() { return Solid(batch, p); });
+	MakeLook(look, p, later, &batch);
 	const int list = look.list;
 	const PvrTexture * texture = look.texture;
 	const bool holes = look.holes;
 	const bool blended = blendState && !look.opaqueBlend;
 
 	float width = TargetWidth(), height = TargetHeight();
-	Output o = { &s_scene.list[list], width / 2, height / 2, width / 2, height / 2, s_scene.layer, !depth };
+	Output o = { &g_scene.list[list], width / 2, height / 2, width / 2, height / 2, g_scene.layer, !depth };
 	// without a depth test it covers what came before, and is covered by what is drawn after the next clear
-	o.flatDepth = list == BLENDED ? s_scene.layer * 64 : s_scene.layer * 1e-6f;
+	o.flatDepth = list == BLENDED ? g_scene.layer * 64 : g_scene.layer * 1e-6f;
 	o.layer *= DepthBias();
 	std::copy(s_shape.limits, s_shape.limits + 4, o.limits);
 
@@ -595,7 +537,7 @@ bool MakeShape(const Batch & batch) {
 	}
 	if ((level || batch.transformed) && depth) {
 		for (UINT i = 0; i < used; i++) {
-			float * q = places[i], z = q[2] / q[3], over = (z - s_zScale) / s_zOffset;
+			float * q = places[i], z = q[2] / q[3], over = (z - g_zScale) / g_zOffset;
 			float w = 1 / std::min(std::max(over, 1e-6f), 100.0f);
 			q[0] *= w / q[3], q[1] *= w / q[3], q[2] = -w + 2 * w * (z > -1.0001f), q[3] = w;
 		}
@@ -603,14 +545,14 @@ bool MakeShape(const Batch & batch) {
 		const float * p = places[low], * q = places[far];
 		if (p[3] > 0.01f && q[3] > p[3] * 1.5f) {
 			float a = 1 / p[3], b = 1 / q[3], za = p[2] * a, zb = q[2] * b;
-			s_zOffset = (za - zb) / (a - b);
-			s_zScale = za - s_zOffset * a;
-			if (!(s_zOffset < 0)) s_zOffset = -1, s_zScale = 1;
+			g_zOffset = (za - zb) / (a - b);
+			g_zScale = za - g_zOffset * a;
+			if (!(g_zOffset < 0)) g_zOffset = -1, g_zScale = 1;
 		}
 	}
 	if (outside.size() < used) outside.resize(used);
 	shape.ready.Room(used);
-	const float middleX = TargetWidth() * 0.5f, middleY = TargetHeight() * 0.5f, layer = s_scene.layer * DepthBias();
+	const float middleX = TargetWidth() * 0.5f, middleY = TargetHeight() * 0.5f, layer = g_scene.layer * DepthBias();
 	Command * ready = shape.ready.data;
 	for (UINT i = 0; i < used; i++) {
 		const float * p = places[i];
@@ -646,7 +588,7 @@ bool MakeShape(const Batch & batch) {
 	default: break;   // lines
 	}
 	strips.Close();
-	if (depth) s_scene.drawn = true;
+	if (depth) g_scene.drawn = true;
 	std::fill(outside.begin(), outside.begin() + used, 0);
 	for (UINT i : shape.strips) outside[i & SLOT] = 1;
 	shape.needed.clear();
@@ -684,7 +626,7 @@ bool OneRow(const Batch & batch, int stage) {
 }  // namespace
 
 void DrawBatch(const Batch & batch) {
-	if (!s_started) return;
+	if (!g_started) return;
 	PROFILE(PROFILE_DRAWS);
 	const DWORD * rs = g_renderStates;
 	// what only marks the stencil is drawn as if it did not
@@ -708,10 +650,8 @@ void DrawBatch(const Batch & batch) {
 	}
 }
 
-#include "scenery.inc"
-
 void RenderStart(UINT width, UINT height) {
-	if (s_started) return;
+	if (g_started) return;
 	if (!WindowOpen()) _exit(1);
 	pvr_init_params_t params = { { PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16, PVR_BINSIZE_0, PVR_BINSIZE_16 }, VERTEX_BUFFER, 0, 0, 1, 3, 1 };
 	if (pvr_init(&params)) _exit(1);
@@ -722,7 +662,7 @@ void RenderStart(UINT width, UINT height) {
 	ProfilerStart();
 #endif
 	PvrStart();
-	s_started = true;
+	g_started = true;
 	g_vertexState.targetWidth = width;
 	g_vertexState.targetHeight = height;
 	s_viewport = { 0, 0, width, height, 0, 1 };
@@ -734,7 +674,7 @@ void RenderSwap(DWORD flags) {
 	static UINT draws, triangles, vertices, shaded;       // what the sums were after the last frame, as DrawTimes may begin them again
 	UINT frameDraws = g_draws - draws, frameVertices = g_drawn - vertices;
 #endif
-	if (flags != 2) DrawTimes(), PvrTimes(), s_frame++;
+	if (flags != 2) DrawTimes(), PvrTimes(), g_frame++;
 	if (flags != 4) {
 		D3DTexture * target = s_target;
 		if (target) RenderSetTarget(NULL);
@@ -754,10 +694,10 @@ void RenderSwap(DWORD flags) {
 
 void RenderClear(DWORD flags, D3DCOLOR colour, float, DWORD) {
 	bool empty = true;
-	for (const auto & list : s_scene.list) empty &= list.empty();
+	for (const auto & list : g_scene.list) empty &= list.empty();
 	if (flags & 0xF0) {
 		if (empty) {
-			s_scene.background = colour;
+			g_scene.background = colour;
 		} else {
 			// a square over the picture so far
 			DWORD states[D3DRS_MAX];
@@ -783,9 +723,9 @@ void RenderClear(DWORD flags, D3DCOLOR colour, float, DWORD) {
 			memcpy(g_renderStates, states, sizeof states);
 		}
 	}
-	if (flags & 1 && s_scene.drawn) {
-		if (s_scene.layer < 1e30f) s_scene.layer *= LAYER;
-		s_scene.drawn = false;
+	if (flags & 1 && g_scene.drawn) {
+		if (g_scene.layer < 1e30f) g_scene.layer *= LAYER;
+		g_scene.drawn = false;
 	}
 }
 
@@ -794,9 +734,9 @@ void RenderSetTarget(D3DTexture * texture) {
 		// the chip draws one picture at a time: a texture's is drawn whole, and the screen's waits
 		static Scene screen;
 		if (s_target) FinishScene();
-		else std::swap(screen, s_scene), NewScene();
+		else std::swap(screen, g_scene), NewScene();
 		s_target = texture;
-		if (!s_target) std::swap(screen, s_scene);
+		if (!s_target) std::swap(screen, g_scene);
 	}
 	UINT width = WIDTH, height = HEIGHT;
 	if (texture) {

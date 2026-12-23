@@ -1,6 +1,16 @@
 // Scenery, most of what is seen: from the packed mesh to the chip's vertices in one go, a block of triangles at a time, so
 // that what is worked on stays in the SH4's cache. One matrix takes a vertex from the mesh's grid to the picture, and only
-// the vertices that are sent get their coordinates and shade. Part of render.cpp.
+// the vertices that are sent get their coordinates and shade.
+#include <math.h>
+#include <string.h>
+#ifdef __DREAMCAST__
+#include <dc/matrix.h>
+#endif
+#include "../profile.h"
+#include "scene.h"
+
+using namespace pvr;
+
 namespace {
 
 #ifdef __DREAMCAST__
@@ -51,15 +61,14 @@ struct ShadeRow {
 	}
 	DWORD At(int column) { DWORD c = made[column]; return c ? c : Make(column); }
 };
-UINT s_frame;
 ShadeRow * RowOf(const DWORD * shades, float y, const float * colour, DWORD address) {
 	static ShadeRow rows[16];
 	uint32_t bits;
 	memcpy(&bits, &y, 4);
 	bits ^= (uint32_t)(uintptr_t)shades >> 5;
 	ShadeRow & r = rows[(bits ^ bits >> 8 ^ bits >> 15 ^ bits >> 20) & 15];
-	if (r.shades == shades && r.y == y && r.address == address && r.frame == s_frame && !memcmp(r.colour, colour, 12)) return &r;
-	r.shades = shades, r.y = y, r.address = address, r.frame = s_frame;
+	if (r.shades == shades && r.y == y && r.address == address && r.frame == g_frame && !memcmp(r.colour, colour, 12)) return &r;
+	r.shades = shades, r.y = y, r.address = address, r.frame = g_frame;
 	memcpy(r.colour, colour, 12);
 	memset(r.made, 0, sizeof r.made);
 	return &r;
@@ -295,10 +304,11 @@ bool DrawScenery(const Scenery & in) {
 	const DWORD * rs = g_renderStates;
 	const Packed & mesh = *in.mesh;
 	const D3DMATRIX & clip = *in.clip;
-	if (!s_started) return true;
+	const D3DVIEWPORT8 & view = g_vertexState.viewport;
+	if (!g_started) return true;
 	if ((rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101)) return true;   // as DrawBatch
-	if (s_viewport.X || s_viewport.Y || s_viewport.Width < g_vertexState.targetWidth || s_viewport.Height < g_vertexState.targetHeight
-			|| s_viewport.MinZ != 0 || s_viewport.MaxZ != 1 || in.passCount > 4 || mesh.stride > 32) return false;
+	if (view.X || view.Y || view.Width < g_vertexState.targetWidth || view.Height < g_vertexState.targetHeight
+			|| view.MinZ != 0 || view.MaxZ != 1 || in.passCount > 4 || mesh.stride > 32) return false;
 	float along = 0, steep = 0;
 	for (int i = 0; i < 3; i++) along += clip.m[i][3] * clip.m[i][3], steep += clip.m[i][3] * clip.m[i][2];
 	if (along < 1e-12f) return false;                 // no perspective
@@ -306,11 +316,11 @@ bool DrawScenery(const Scenery & in) {
 	g_draws++;
 
 	SceneryDraw & s = s_scenery;
-	s_zScale = 2 * steep / along - 1;
-	s_zOffset = 2 * clip.m[3][2] - (1 + s_zScale) * clip.m[3][3];
-	if (!(s_zOffset < 0)) s_zOffset = -1, s_zScale = 1;
+	g_zScale = 2 * steep / along - 1;
+	g_zOffset = 2 * clip.m[3][2] - (1 + g_zScale) * clip.m[3][3];
+	if (!(g_zOffset < 0)) g_zOffset = -1, g_zScale = 1;
 	s.width = TargetWidth(), s.height = TargetHeight();
-	s.layer = s_scene.layer * DepthBias();
+	s.layer = g_scene.layer * DepthBias();
 	s.vertices = (const BYTE *)(&mesh + 1), s.stride = mesh.stride;
 	s.away = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? 0 : rs[D3DRS_CULLMODE] == D3DCULL_CW ? -1 : 1;
 	s.placed = s.shaded = 0;
@@ -340,7 +350,7 @@ bool DrawScenery(const Scenery & in) {
 		if (n && blended && p.blend == BLEND_MULTIPLY) continue;
 		SceneryPass & to = s.passes[s.passCount++];
 		// every vertex is white, with nothing to add
-		MakeLook(to.look, p, n && p.blend != BLEND_DRAW, false, [&]() { return p.opacity.factor >= 0.99f; });
+		MakeLook(to.look, p, n && p.blend != BLEND_DRAW, NULL);
 		const PvrTexture * texture = to.look.texture;
 		bool plain = texture && p.rgb == SOURCE_TEXTURE;
 		bool solid = (texture && p.alpha == SOURCE_TEXTURE) || (!to.look.holes && to.look.list != BLENDED);
@@ -349,7 +359,7 @@ bool DrawScenery(const Scenery & in) {
 			to.added[k] = p.added.vertex == 2 ? 0 : p.added.factor[k];
 		}
 		to.colour[3] = solid ? 1 : p.opacity.factor;
-		Output o = { &s_scene.list[to.look.list], s.width / 2, s.height / 2, s.width / 2, s.height / 2, s.layer, false };
+		Output o = { &g_scene.list[to.look.list], s.width / 2, s.height / 2, s.width / 2, s.height / 2, s.layer, false };
 		o.limits[0] = o.limits[2] = -1, o.limits[1] = o.limits[3] = 1;
 		o.solid = solid, o.addsNone = !(to.added[0] || to.added[1] || to.added[2]);
 		to.out = o;
@@ -379,7 +389,7 @@ bool DrawScenery(const Scenery & in) {
 	}
 	LoadMatrix(s.m);
 	EachInView(in.indices, in.first, in.count, in.mesh, clip, DrawSceneryBlock);
-	s_scene.drawn = true;
+	g_scene.drawn = true;
 	g_drawn += s.placed, g_shaded += s.shaded;
 	return true;
 }
