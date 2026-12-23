@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stage viewer</title>
+<style>
+:root { --bg:#16181c; --panel:#1f2228; --line:#30343c; --text:#d8dce3; --dim:#8a919c; --acc:#5aa9ff; }
+* { box-sizing:border-box; }
+body { margin:0; height:100vh; background:var(--bg); color:var(--text); font:13px/1.4 system-ui,sans-serif; display:grid;
+	grid-template-columns:310px 1fr 370px; grid-template-rows:auto 1fr; }
+header { grid-column:1/4; display:flex; gap:14px; align-items:center; padding:6px 10px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+#status { margin-left:auto; color:var(--dim); }
+aside { overflow:hidden auto; padding:8px; min-height:0; }
+#left { border-right:1px solid var(--line); } #right { border-left:1px solid var(--line); }
+main { position:relative; min-width:0; min-height:0; display:flex; align-items:center; justify-content:center; background:#0c0d10; }
+canvas { display:block; outline:none; cursor:crosshair; }
+#hint { position:absolute; left:8px; bottom:6px; color:#c4c9d1; background:#0009; padding:2px 6px; pointer-events:none; }
+#key { position:absolute; left:8px; top:8px; background:#000b; padding:6px 9px; pointer-events:none; }
+#key i, td i { display:inline-block; width:10px; height:10px; margin-right:6px; }
+h2 { font-size:13px; color:var(--acc); margin:14px 0 4px; } h2:first-child { margin-top:0; }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+td, th { padding:1px 4px; text-align:right; border-top:1px solid #262a31; white-space:nowrap; } td:first-child, th:first-child { text-align:left; }
+th { color:var(--dim); font-weight:500; cursor:pointer; position:sticky; top:-8px; background:var(--bg); }
+.big td { font-size:15px; font-weight:600; } .dim { color:var(--dim); }
+#textures tr { cursor:pointer; } #textures tr:hover { background:#262a31; } #textures tr.sel { background:#2b3a52; }
+#textures img, #picked img { image-rendering:pixelated; background:#555; vertical-align:middle; }
+#textures img { width:22px; height:22px; }
+select, button { background:#2a2e36; color:var(--text); border:1px solid var(--line); border-radius:3px; font:inherit; padding:2px 5px; }
+</style>
+</head>
+<body>
+<header>
+	<b>Stage viewer</b>
+	<label>stage <select id="stage"></select></label>
+	<label>colour <select id="colour"></select></label>
+	<label>show <select id="show"></select></label>
+	<label><input type="checkbox" id="wire"> triangles (T)</label>
+	<label><input type="checkbox" id="seams"> seams (G)</label>
+	<label title="keeps measuring from here while you fly on"><input type="checkbox" id="frozen"> freeze the game's camera (F)</label>
+	<label>go to region <select id="region"></select></label>
+	<button id="home" hidden>start of mission 1,10</button>
+	<span id="status"></span>
+</header>
+<aside id="left">
+	<h2>Textures <span class="dim" id="texturecount"></span></h2>
+	<table id="textures"></table>
+</aside>
+<main><canvas id="canvas" tabindex="0"></canvas><div id="key"></div>
+	<div id="hint">drag: look &nbsp; WASD: fly &nbsp; Q E: down, up &nbsp; shift: fast &nbsp; wheel: speed &nbsp; click: what is this</div></main>
+<aside id="right">
+	<h2>From here, one frame</h2><table id="frame"></table>
+	<h2>Clicked</h2><div id="picked" class="dim">click a surface</div>
+	<h2>Whole stage</h2><table id="whole"></table>
+	<h2>Edges a strip cannot cross</h2><table id="edges"></table>
+	<h2>If the coordinates were joined</h2><table id="joined"></table>
+	<p class="dim">Scenery only: no characters, sky, or objects that the mission places.</p>
+</aside>
+<script type="importmap">{ "imports": { "three": "./three.module.min.js" } }</script>
+<script type="module" src="view.js"></script>
+</body>
+</html>

@@ -95,7 +95,7 @@ ifdef DREAMCAST
 $(BUILD)/platform/draw/%.o $(BUILD)/platform/pvr/%.o: FAST := -ffast-math -ffp-contract=fast -fno-tree-loop-distribute-patterns
 endif
 
-.PHONY: all objects dreamcast disc check report clean
+.PHONY: all objects dreamcast disc check report clean viewer
 all: $(TARGET)
 objects: $(OBJS) $(PLATFORM_O) $(MERGED_O)
 
@@ -159,6 +159,10 @@ $(CHECKS): Makefile
 report:
 	@echo "$$(find $(BUILD) -name '*.ok' | wc -l) of $(words $(OBJS)) pass check, $$(find $(BUILD) -name '*.o' | wc -l) compiled"
 	@find $(BUILD) -name '*.log' | xargs cat | grep -E 'error:' | sed -E 's/^[^ ]+ //' | sort | uniq -c | sort -rn | head -60
+
+# The stages in a browser: triangles, strips, seams, and what is seen from where. Reads game/
+viewer:
+	@python3 -B tools/viewer/server.py
 
 clean:
 	rm -rf $(BUILD)
