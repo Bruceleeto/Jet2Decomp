@@ -10,3 +10,5 @@ build/
 /pc/
 # notes that are not part of the project
 /docs/*.pdf
+# stages for Blender, of the game's data
+/export/
