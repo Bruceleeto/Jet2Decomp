@@ -8,3 +8,5 @@ build/
 /cache/
 # what tools/convert.py makes of the game's files
 /pc/
+# notes that are not part of the project
+/docs/*.pdf
