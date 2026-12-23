@@ -364,7 +364,8 @@ void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices) {
 void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, UINT first) {
 	PROFILE(PROFILE_UNPACK);
 	enum { PIECE = 3072 };               // indices: even, for strips, and of whole triangles
-	static WORD seen[PIECE * 2 + 8], order[PIECE * 2 + 8];
+	static WORD seen[PIECE * 2 + 8];
+	static std::vector<WORD> place;      // of each of the mesh's vertices among those used, between the least and the greatest
 	static std::vector<BYTE> whole;
 	const void * packed = s_streams[0].data;
 	D3DMATRIX clip;
@@ -375,16 +376,20 @@ void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, U
 		UINT count = UnpackInView(indices, first + at, std::min(total - at, PIECE + rest), packed, fixed ? &clip : NULL, seen);
 		if (!count) continue;
 		// only the vertices that they use, in their own order
-		std::copy(seen, seen + count, order);
-		std::sort(order, order + count);
-		UINT used = std::unique(order, order + count) - order;
+		UINT low = 0xFFFF, high = 0, used = 0;
+		for (UINT i = 0; i < count; i++) low = std::min(low, (UINT)seen[i]), high = std::max(high, (UINT)seen[i]);
+		place.assign(high - low + 2, 0);     // the last ends the last run
+		for (UINT i = 0; i < count; i++) place[seen[i] - low] = 1;
+		for (WORD p : place) used += p;
 		if (whole.size() < used * size) whole.resize(used * size);
-		for (UINT v = 0; v < used;) {
-			UINT from = v++;
-			while (v < used && order[v] == order[from] + (v - from)) v++;
-			RenderUnpack(packed, order[from], v - from, &whole[from * size]);
+		used = 0;
+		for (UINT v = 0; v <= high - low; v++) {
+			if (!place[v]) continue;
+			UINT from = v, to = used;
+			while (place[v]) place[v++] = used++;
+			RenderUnpack(packed, low + from, v - from, &whole[to * size]);
 		}
-		for (UINT i = 0; i < count; i++) seen[i] = std::lower_bound(order, order + used, seen[i]) - order;
+		for (UINT i = 0; i < count; i++) seen[i] = place[seen[i] - low];
 		VertexStream streams[4] = { { whole.data(), size } };
 		Draw(type, count, streams, seen);
 	}

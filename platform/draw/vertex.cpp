@@ -27,6 +27,10 @@ UINT TypeSize(BYTE type) {
 	}
 }
 
+// Not memcpy, which is a call on the SH4 for as little as this
+inline void Copy3(float * to, const float * from) { to[0] = from[0], to[1] = from[1], to[2] = from[2]; }
+inline void Copy4(float * to, const float * from) { to[0] = from[0], to[1] = from[1], to[2] = from[2], to[3] = from[3]; }
+
 // One attribute of count vertices, to four floats each
 void Fetch(const uint8_t * source, UINT stride, BYTE type, UINT count, float (*out)[4]) {
 	int n = std::min(type >> 4, 4);
@@ -42,9 +46,9 @@ void Fetch(const uint8_t * source, UINT stride, BYTE type, UINT count, float (*o
 		}
 		return;
 	case 0x12: VERTICES out[i][0] = *(const float *)source, out[i][1] = out[i][2] = 0, out[i][3] = 1; return;
-	case 0x22: VERTICES memcpy(out[i], source, 8), out[i][2] = 0, out[i][3] = 1; return;
-	case 0x32: VERTICES memcpy(out[i], source, 12), out[i][3] = 1; return;
-	case 0x42: VERTICES memcpy(out[i], source, 16); return;
+	case 0x22: VERTICES out[i][0] = ((const float *)source)[0], out[i][1] = ((const float *)source)[1], out[i][2] = 0, out[i][3] = 1; return;
+	case 0x32: VERTICES Copy3(out[i], (const float *)source), out[i][3] = 1; return;
+	case 0x42: VERTICES Copy4(out[i], (const float *)source); return;
 	}
 	VERTICES {
 		out[i][0] = out[i][1] = out[i][2] = 0;
@@ -65,12 +69,6 @@ void Fetch(const uint8_t * source, UINT stride, BYTE type, UINT count, float (*o
 #undef VERTICES
 }
 
-// floorf without the call
-inline float Floor(float x) {
-	float whole = (float)(int)x;
-	return whole > x ? whole - 1 : whole;
-}
-
 // What a register holds that the vertex does not have
 const float * Missing(int reg) {
 	static const float white[4] = { 1, 1, 1, 1 }, zero[4] = { 0, 0, 0, 1 };
@@ -82,6 +80,7 @@ const float * Missing(int reg) {
 struct Source { uint8_t kind, index, relative, negate, swizzle[4]; };   // kind: 0 zero, 1 temporary, 2 input, 3 constant
 struct Op {
 	uint8_t mac, ilu, macMask, macTo, iluMask, iluTo, outMask, out, outFromIlu;
+	uint8_t macDirect, iluDirect;    // the registers its unit writes at once: 0 none, 1 temporaries, 2 outputs
 	Source a, b, c;
 };
 
@@ -109,6 +108,7 @@ struct VertexProgram {
 	std::vector<Op> ops;
 	std::vector<uint8_t> used;   // the constants read by number
 	uint32_t inputs;             // the registers read
+	bool clears;                 // it reads a temporary before it writes it
 };
 
 VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
@@ -136,6 +136,7 @@ VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 		}
 	}
 	bool used[192] = {};
+	uint8_t written[13] = {};
 	UINT length = code[0] >> 16;
 	code++;
 	for (UINT n = 0; n < length; n++, code += 4) {
@@ -159,9 +160,37 @@ VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 		for (const Source * s : { &op.a, &op.b, &op.c })
 			if (s->kind == 3 && !s->relative) used[s->index] = true;
 			else if (s->kind == 2) program->inputs |= 1 << s->index;
+		// A result that goes to one register, which the operation does not read, needs no copy
+		auto reads = [&](int temporary) {
+			for (const Source * s : { &op.a, &op.b, &op.c }) if (s->kind == 1 && s->index == temporary) return true;
+			return false;
+		};
+		int macOut = op.outFromIlu ? 0 : op.outMask, iluOut = op.outFromIlu ? op.outMask : 0;
+		if (op.macMask && !macOut) op.macDirect = reads(op.macTo) ? 0 : 1;
+		if (macOut && !op.macMask) op.macDirect = !op.out && reads(12) ? 0 : 2;
+		if (op.ilu == 1 && (op.macDirect || !(op.macMask | macOut))) {
+			if (op.iluMask && !iluOut) op.iluDirect = reads(op.iluTo) ? 0 : 1;
+			if (iluOut && !op.iluMask) op.iluDirect = !op.out && reads(12) ? 0 : 2;
+		}
+		auto read = [&](const Source & s, int components) {
+			if (s.kind == 1) for (int k = 0; k < 4; k++) if (components >> k & 1) program->clears |= !(written[s.index] >> s.swizzle[k] & 1);
+		};
+		if (op.mac) {
+			int components = op.mac == 13 ? 1 : op.mac == 5 ? 7 : 15;
+			read(op.a, components);
+			if (op.mac != 1 && op.mac != 3 && op.mac != 13) read(op.b, op.mac == 6 ? 15 : components);
+			if (op.mac == 3 || op.mac == 4) read(op.c, 15);
+		}
+		if (op.ilu) read(op.c, op.ilu == 1 ? 15 : op.ilu == 7 ? 11 : 1);
+		for (int k = 0; k < 4; k++) {
+			if (op.macMask & 8 >> k) written[op.macTo] |= 1 << k;
+			if (op.iluMask & 8 >> k) written[op.iluTo] |= 1 << k;
+			if (op.outMask & 8 >> k && !op.out) written[12] |= 1 << k;
+		}
 		program->ops.push_back(op);
 		if (Field(in[3], 0, 1)) break;
 	}
+	program->clears |= written[12] != 15;
 	for (int i = 0; i < 192; i++)
 		if (used[i]) program->used.push_back(i);
 	return program;
@@ -171,6 +200,7 @@ void FreeVertexProgram(VertexProgram * program) { delete program; }
 namespace {
 
 #define EACH for (int i = 0; i < N; i++)
+inline void CopyLane(float * __restrict to, const float * from) { EACH to[i] = from[i]; }
 
 struct Machine {
 	Lane v[16][4], r[13][4], o[16][4], c[192][4];
@@ -204,8 +234,9 @@ struct Machine {
 	}
 
 	void Run(const VertexProgram & program) {
-		Lane sa[4], sb[4], sc[4], m[4], l[4];
+		Lane sa[4], sb[4], sc[4], ownM[4], l[4];
 		for (const Op & op : program.ops) {
+			Lane * m = op.macDirect == 1 ? r[op.macTo] : op.macDirect == 2 ? op.out ? o[op.out] : r[12] : ownM;
 			const float * M[4] = { m[0], m[1], m[2], m[3] }, * L[4] = { l[0], l[1], l[2], l[3] };
 			int need = op.macMask | (op.outFromIlu ? 0 : op.outMask);
 			switch (op.mac) {
@@ -213,11 +244,13 @@ struct Machine {
 			case 5: case 6: case 7: {
 				const float * a[4], * b[4];
 				for (int k = 0; k < 4; k++) a[k] = Read(op.a, k, sa[k]), b[k] = Read(op.b, k, sb[k]);
-				float * sum = m[0];
+				int least = need & 8 ? 0 : need & 4 ? 1 : need & 2 ? 2 : 3;   // the first component it goes to
+				float * sum = m[least];
 				if (op.mac == 5) EACH sum[i] = a[0][i] * b[0][i] + a[1][i] * b[1][i] + a[2][i] * b[2][i];
 				else if (op.mac == 6) EACH sum[i] = a[0][i] * b[0][i] + a[1][i] * b[1][i] + a[2][i] * b[2][i] + b[3][i];
 				else EACH sum[i] = a[0][i] * b[0][i] + a[1][i] * b[1][i] + a[2][i] * b[2][i] + a[3][i] * b[3][i];
-				M[1] = M[2] = M[3] = sum;
+				if (op.macDirect) for (int k = least + 1; k < 4; k++) if (need & 8 >> k) CopyLane(m[k], sum);
+				M[0] = M[1] = M[2] = M[3] = sum;
 				break;
 			}
 			case 13: {
@@ -233,7 +266,7 @@ struct Machine {
 					const float * c = op.mac == 3 || op.mac == 4 ? Read(op.c, k, sc[0]) : NULL;
 					float * to = m[k];
 					switch (op.mac) {
-					case 1: memcpy(to, a, sizeof(Lane)); break;
+					case 1: CopyLane(to, a); break;
 					case 2: EACH to[i] = a[i] * b[i]; break;
 					case 3: EACH to[i] = a[i] + c[i]; break;
 					case 4: EACH to[i] = a[i] * b[i] + c[i]; break;
@@ -244,6 +277,12 @@ struct Machine {
 					case 12: EACH to[i] = a[i] >= b[i] ? 1.0f : 0.0f; break;
 					}
 				}
+			}
+			if (op.iluDirect) {
+				Lane * to = op.iluDirect == 1 ? r[op.iluTo] : op.out ? o[op.out] : r[12];
+				int mask = op.iluDirect == 1 ? op.iluMask : op.outMask;
+				for (int k = 0; k < 4; k++) if (mask & 8 >> k) CopyLane(to[k], Read(op.c, k, l[k]));
+				continue;
 			}
 			if (op.ilu == 1) {
 				for (int k = 0; k < 4; k++) L[k] = Read(op.c, k, l[k]);
@@ -272,18 +311,19 @@ struct Machine {
 			}
 			// Both units have read their registers before either writes one. What they wrote may be a register itself
 			// (a MOV of the second unit), so that one goes through its own lanes.
-			if (op.ilu == 1) for (int k = 0; k < 4; k++) if (L[k] != l[k]) memcpy(l[k], L[k], sizeof(Lane)), L[k] = l[k];
+			if (op.ilu == 1) for (int k = 0; k < 4; k++) if (L[k] != l[k]) CopyLane(l[k], L[k]), L[k] = l[k];
+			if (op.macDirect && !op.ilu) continue;
 			for (int k = 0; k < 4; k++) {
 				int bit = 8 >> k;
-				if (op.macMask & bit) memcpy(r[op.macTo][k], M[k], sizeof(Lane));
-				if (op.iluMask & bit) memcpy(r[op.iluTo][k], L[k], sizeof(Lane));
-				if (op.outMask & bit) memcpy(op.out ? o[op.out][k] : r[12][k], op.outFromIlu ? L[k] : M[k], sizeof(Lane));
+				if (op.macMask & bit && !op.macDirect) CopyLane(r[op.macTo][k], M[k]);
+				if (op.iluMask & bit) CopyLane(r[op.iluTo][k], L[k]);
+				if (op.outMask & bit && !(op.macDirect == 2)) CopyLane(op.out ? o[op.out][k] : r[12][k], op.outFromIlu ? L[k] : M[k]);
 			}
 		}
 	}
 };
 
-float Saturate(float x) { return x > 0 ? x < 1 ? x : 1 : 0; }
+inline float Saturate(float x) { return x > 0 ? x < 1 ? x : 1 : 0; }
 
 void RunProgram(const VertexProgram & program, const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
 	static Machine machine;
@@ -298,6 +338,13 @@ void RunProgram(const VertexProgram & program, const VertexStream * streams, UIN
 	for (uint8_t index : program.used)
 		for (int k = 0; k < 4; k++) EACH machine.c[index][k][i] = machine.constants[index][k];
 
+	// what a program does not write stays as it is here, for all of the vertices
+	for (int reg = 0; reg < 16; reg++) {
+		for (int k = 0; k < 4; k++) EACH machine.o[reg][k][i] = k == 3 || reg == 5 ? 1.0f : 0.0f;
+		if (program.inputs >> reg & 1 && !(program.layout.present >> reg & 1 && streams[program.layout.slot[reg].stream].data))
+			for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = Missing(reg)[k];
+	}
+	const float acrossScale = 2 / s.targetWidth, downScale = 2 / s.targetHeight;
 	for (UINT done = 0; done < count; done += N, out += N) {
 		int n = std::min(count - done, (UINT)N);
 		for (int reg = 0; reg < 16; reg++) {
@@ -305,31 +352,27 @@ void RunProgram(const VertexProgram & program, const VertexStream * streams, UIN
 			const auto & slot = program.layout.slot[reg];
 			const VertexStream & stream = streams[slot.stream];
 			if (program.layout.present >> reg & 1 && stream.data) {
-				float column[N][4] = {};
+				float column[N][4];
+				for (int i = n; i < N; i++) column[i][0] = column[i][1] = column[i][2] = column[i][3] = 0;
 				Fetch(stream.data + (first + done) * stream.stride + slot.offset, stream.stride, slot.type, n, column);
 				for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = column[i][k];
-			} else {
-				for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = Missing(reg)[k];
 			}
 		}
-		memset(machine.r, 0, sizeof machine.r);
+		if (program.clears) memset(machine.r, 0, sizeof machine.r);
 		memset(machine.a0, 0, sizeof machine.a0);
-		for (int reg = 0; reg < 16; reg++)
-			for (int k = 0; k < 4; k++) EACH machine.o[reg][k][i] = k == 3 || reg == 5 ? 1.0f : 0.0f;
 		machine.Run(program);
 		for (int i = 0; i < n; i++) {
 			Shaded & v = out[i];
 			const auto & r = machine.r[12];
 			float w = r[3][i];
 			if (fabsf(w) < 1e-10f) w = w < 0 ? -1e-10f : 1e-10f;
-			v.position[0] = (r[0][i] * 2 / s.targetWidth - 1) * w;
-			v.position[1] = (1 - r[1][i] * 2 / s.targetHeight) * w;
+			v.position[0] = (r[0][i] * acrossScale - 1) * w;
+			v.position[1] = (1 - r[1][i] * downScale) * w;
 			v.position[2] = (r[2][i] * 2 - 1) * w;
 			v.position[3] = w;
 			for (int k = 0; k < 4; k++) {
 				v.diffuse[k] = Saturate(machine.o[3][k][i]);
 				v.specular[k] = Saturate(machine.o[4][k][i]);
-				
 			}
 			v.fog = machine.o[5][0][i];
 			for (int t = 0; t < 4; t++)
@@ -350,13 +393,15 @@ void Multiply(const D3DMATRIX & a, const D3DMATRIX & b, D3DMATRIX * out) {
 inline __attribute__((always_inline)) void Transform(const float * v, const D3DMATRIX & m, float * out) {
 	for (int j = 0; j < 4; j++) out[j] = v[0] * m.m[0][j] + v[1] * m.m[1][j] + v[2] * m.m[2][j] + v[3] * m.m[3][j];
 }
-void Rotate(const float * v, const float m[3][3], float * out) {
+inline void Rotate(const float * v, const float m[3][3], float * out) {
 	for (int j = 0; j < 3; j++) out[j] = v[0] * m[0][j] + v[1] * m[1][j] + v[2] * m[2][j];
 }
-float Dot(const float * a, const float * b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-void Normalize(float * v) {
-	float length = sqrtf(Dot(v, v));
-	if (length > 0) for (int i = 0; i < 3; i++) v[i] /= length;
+inline float Dot(const float * a, const float * b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+inline void Normalize(float * v) {
+	float square = Dot(v, v);
+	if (!(square > 0)) return;
+	float scale = 1 / sqrtf(square);
+	v[0] *= scale, v[1] *= scale, v[2] *= scale;
 }
 // The inverse transposed, which keeps normals upright under a scale
 void NormalMatrix(const D3DMATRIX & m, float out[3][3]) {
@@ -412,147 +457,164 @@ void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream 
 	bool fog = rs[D3DRS_FOGENABLE] != 0;
 	float fogStart = *(const float *)&rs[D3DRS_FOGSTART], fogEnd = *(const float *)&rs[D3DRS_FOGEND];
 	float fogDensity = *(const float *)&rs[D3DRS_FOGDENSITY];
-	auto material = [&](DWORD source, const D3DCOLORVALUE & own, const float * const * v) -> const float * {
-		if (rs[D3DRS_COLORVERTEX] && (source == 1 || source == 2) && layout.present >> (2 + source) & 1) return v[2 + source];
-		return &own.r;
+	// The colours of the material: the vertex's register, or one for all
+	auto material = [&](DWORD source, const D3DCOLORVALUE & own, const float ** all) -> int {
+		*all = &own.r;
+		return rs[D3DRS_COLORVERTEX] && (source == 1 || source == 2) && layout.present >> (2 + source) & 1 ? 2 + source : 0;
 	};
+	const float * md, * ma, * ms, * me;
+	const int mdFrom = material(rs[D3DRS_DIFFUSEMATERIALSOURCE], s.material.Diffuse, &md), maFrom = material(rs[D3DRS_AMBIENTMATERIALSOURCE], s.material.Ambient, &ma);
+	const int msFrom = material(rs[D3DRS_SPECULARMATERIALSOURCE], s.material.Specular, &ms), meFrom = material(rs[D3DRS_EMISSIVEMATERIALSOURCE], s.material.Emissive, &me);
 
+	struct Stage { int to, from; UINT generate, size; bool divided; const D3DMATRIX * matrix; } used[4];
+	int usedCount = 0;
 	UINT reads = 1 | 1 << 3 | 1 << 4;
-	bool normalled = lighting, eyed = lighting || fog;
+	bool normalled = lighting, localViewer = rs[D3DRS_LOCALVIEWER] != 0;
+	bool eyed = fog && rs[D3DRS_RANGEFOGENABLE];   // where it is to the eye, and not only how far in front of it
+	for (int k = 0; k < lightCount; k++) eyed |= lights[k].type != D3DLIGHT_DIRECTIONAL || (specular && localViewer);
 	for (int stage = 0; stage < 4; stage++) {
 		if (!(stages >> stage & 1)) continue;
-		DWORD select = g_stageStates[stage][D3DTSS_TEXCOORDINDEX];
-		reads |= 1 << (9 + (select & 3));
-		if (select >> 16 & 7) normalled = eyed = true;
+		DWORD select = g_stageStates[stage][D3DTSS_TEXCOORDINDEX], flags = g_stageStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
+		Stage & t = used[usedCount++];
+		t = { stage, 9 + (int)(select & 3), select >> 16 & 7, flags & 7, (flags & 0x100) != 0, &s.transforms[D3DTS_TEXTURE0 + stage] };
+		if (transformed) t.generate = t.size = 0;
+		reads |= 1 << t.from;
+		if (t.generate) normalled = eyed = true;
 	}
 	if (normalled) reads |= 1 << 2;
 	const UINT BATCH = 32;
 	static float columns[13][BATCH][4];
-	for (int reg = 0; reg < 13; reg++)
-		if (reads >> reg & 1 && !(layout.present >> reg & 1 && streams[layout.slot[reg].stream].data))
-			for (UINT i = 0; i < BATCH; i++) memcpy(columns[reg][i], Missing(reg), 16);
+	UINT fetched = 0;
+	for (int reg = 0; reg < 13; reg++) {
+		if (!(reads >> reg & 1)) continue;
+		if (layout.present >> reg & 1 && streams[layout.slot[reg].stream].data) fetched |= 1 << reg;
+		else for (UINT i = 0; i < BATCH; i++) Copy4(columns[reg][i], Missing(reg));
+	}
+	// to the clip space of the whole target, by way of the viewport's
+	D3DMATRIX place = all;
+	const float acrossScale = 2 / s.targetWidth, downScale = 2 / s.targetHeight;
+	for (int i = 0; i < 4; i++) {
+		const float * c = all.m[i];
+		place.m[i][0] = (c[0] * view.Width + c[3] * (2 * view.X + view.Width)) / s.targetWidth - c[3];
+		place.m[i][1] = c[3] - (c[3] * (2 * view.Y + view.Height) - c[1] * view.Height) / s.targetHeight;
+		place.m[i][2] = 2 * (c[2] * (view.MaxZ - view.MinZ) + c[3] * view.MinZ) - c[3];
+	}
+	const bool normalize = rs[D3DRS_NORMALIZENORMALS] != 0, rangeFog = rs[D3DRS_RANGEFOGENABLE] != 0;
+	const DWORD fogMode = transformed ? D3DFOG_NONE : rs[D3DRS_FOGTABLEMODE];
+	const float fogScale = fogEnd != fogStart ? 1 / (fogEnd - fogStart) : 0, fogFrom = fogEnd != fogStart ? fogEnd * fogScale : 1;
 
-	for (UINT n = 0; n < count; n++, out++) {
-		UINT at32 = n % BATCH;
-		if (!at32) {
-			for (int reg = 0; reg < 13; reg++) {
-				const auto & slot = layout.slot[reg];
-				const VertexStream & stream = streams[slot.stream];
-				if (reads & layout.present & 1 << reg && stream.data)
-					Fetch(stream.data + (first + n) * stream.stride + slot.offset, stream.stride, slot.type, std::min(BATCH, count - n), columns[reg]);
-			}
+	for (UINT n = 0; n < count; n += BATCH) {
+		const UINT size = std::min(BATCH, count - n);
+		for (int reg = 0; reg < 13; reg++) {
+			if (!(fetched >> reg & 1)) continue;
+			const auto & slot = layout.slot[reg];
+			const VertexStream & stream = streams[slot.stream];
+			Fetch(stream.data + (first + n) * stream.stride + slot.offset, stream.stride, slot.type, size, columns[reg]);
 		}
-		const float * v[13];
-		for (int reg = 0; reg < 13; reg++) v[reg] = columns[reg][at32];
-		float eye[4] = { 0, 0, 1, 1 }, normal[3] = { 0, 0, 1 };
-		memcpy(out->diffuse, v[3], 16);
-		memcpy(out->specular, v[4], 16);
-		if (transformed) {
-			float w = v[0][3] == 0 ? 1 : 1 / fabsf(v[0][3]);
-			out->position[0] = (v[0][0] * 2 / s.targetWidth - 1) * w;
-			out->position[1] = (1 - v[0][1] * 2 / s.targetHeight) * w;
-			out->position[2] = (Saturate(v[0][2]) * 2 - 1) * w;
-			out->position[3] = w;
-			eye[2] = w;
-		} else {
-			float at[4] = { v[0][0], v[0][1], v[0][2], 1 }, clip[4];
-			Transform(at, all, clip);
-			if (eyed) Transform(at, worldView, eye);
-			if (normalled) {
-				Rotate(v[2], normals, normal);
-				if (rs[D3DRS_NORMALIZENORMALS]) Normalize(normal);
-			}
-			float w = clip[3];
-			out->position[0] = (clip[0] * view.Width + w * (2 * view.X + view.Width)) / s.targetWidth - w;
-			out->position[1] = w - (w * (2 * view.Y + view.Height) - clip[1] * view.Height) / s.targetHeight;
-			out->position[2] = 2 * (clip[2] * (view.MaxZ - view.MinZ) + w * view.MinZ) - w;
-			out->position[3] = w;
-		}
-		if (lighting) {
-			const float * md = material(rs[D3DRS_DIFFUSEMATERIALSOURCE], s.material.Diffuse, v);
-			const float * ma = material(rs[D3DRS_AMBIENTMATERIALSOURCE], s.material.Ambient, v);
-			const float * ms = material(rs[D3DRS_SPECULARMATERIALSOURCE], s.material.Specular, v);
-			const float * me = material(rs[D3DRS_EMISSIVEMATERIALSOURCE], s.material.Emissive, v);
-			float d[3], sp[3] = {};
-			for (int i = 0; i < 3; i++) d[i] = me[i] + ma[i] * ambient[i];
-			for (int k = 0; k < lightCount; k++) {
-				const Light & l = lights[k];
-				float to[3], fade = 1;
-				if (l.type == D3DLIGHT_DIRECTIONAL) {
-					memcpy(to, l.direction, 12);
-				} else {
-					for (int i = 0; i < 3; i++) to[i] = l.position[i] - eye[i];
-					float distance = sqrtf(Dot(to, to));
-					if (distance > l.range) continue;
-					fade = 1 / std::max(l.attenuation[0] + distance * (l.attenuation[1] + distance * l.attenuation[2]), 1e-6f);
-					Normalize(to);
-				}
-				float facing = std::max(Dot(normal, to), 0.0f);
-				for (int i = 0; i < 3; i++) d[i] += fade * (md[i] * l.diffuse[i] * facing + ma[i] * l.ambient[i]);
-				if (specular && facing > 0) {
-					float half[3] = { to[0], to[1], to[2] - 1 };
-					if (rs[D3DRS_LOCALVIEWER]) {
-						float seen[3] = { eye[0], eye[1], eye[2] };
-						Normalize(seen);
-						for (int i = 0; i < 3; i++) half[i] = to[i] - seen[i];
-					}
-					Normalize(half);
-					float shine = Dot(normal, half);
-					if (shine > 0) {
-						shine = powf(shine, power) * fade;
-						for (int i = 0; i < 3; i++) sp[i] += shine * l.specular[i] * ms[i];
-					}
-				}
-			}
-			for (int i = 0; i < 3; i++) out->diffuse[i] = Saturate(d[i]), out->specular[i] = Saturate(sp[i]);
-			out->diffuse[3] = Saturate(md[3]);
-			out->specular[3] = 0;
-		}
-		out->fog = 1;
-		if (fog) {
-			if (transformed || rs[D3DRS_FOGTABLEMODE] == D3DFOG_NONE) {
-				out->fog = v[4][3];
-			} else {
-				float depth = rs[D3DRS_RANGEFOGENABLE] ? sqrtf(Dot(eye, eye)) : fabsf(eye[2]);
-				switch (rs[D3DRS_FOGTABLEMODE]) {
-				case D3DFOG_EXP: out->fog = expf(-depth * fogDensity); break;
-				case D3DFOG_EXP2: out->fog = expf(-(depth * fogDensity) * (depth * fogDensity)); break;
-				default: out->fog = fogEnd != fogStart ? (fogEnd - depth) / (fogEnd - fogStart) : 1;
-				}
-			}
-		}
-		for (int stage = 0; stage < 4; stage++) {
-			if (!(stages >> stage & 1)) continue;
-			DWORD select = g_stageStates[stage][D3DTSS_TEXCOORDINDEX], flags = g_stageStates[stage][D3DTSS_TEXTURETRANSFORMFLAGS];
-			float t[4];
-			memcpy(t, v[9 + (select & 3)], 16);
-			t[3] = 1;
+		for (UINT i = 0; i < size; i++, out++) {
+			const float * at = columns[0][i];
+			float eye[3] = { 0, 0, 1 }, normal[3] = { 0, 0, 1 };
 			if (transformed) {
-				memcpy(out->uv[stage], t, 16);
-				continue;
+				float w = at[3] == 0 ? 1 : 1 / fabsf(at[3]);
+				out->position[0] = (at[0] * acrossScale - 1) * w;
+				out->position[1] = (1 - at[1] * downScale) * w;
+				out->position[2] = (Saturate(at[2]) * 2 - 1) * w;
+				out->position[3] = w;
+				eye[2] = w;
+			} else {
+				float x = at[0], y = at[1], z = at[2];
+				for (int j = 0; j < 4; j++) out->position[j] = x * place.m[0][j] + y * place.m[1][j] + z * place.m[2][j] + place.m[3][j];
+				if (eyed) for (int j = 0; j < 3; j++) eye[j] = x * worldView.m[0][j] + y * worldView.m[1][j] + z * worldView.m[2][j] + worldView.m[3][j];
+				else if (fog) eye[2] = x * worldView.m[0][2] + y * worldView.m[1][2] + z * worldView.m[2][2] + worldView.m[3][2];
+				if (normalled) {
+					Rotate(columns[2][i], normals, normal);
+					if (normalize) Normalize(normal);
+				}
 			}
-			UINT generate = select >> 16 & 7;
-			if (generate == 1) {
-				memcpy(t, normal, 12);
-			} else if (generate == 2) {
-				memcpy(t, eye, 12);
-			} else if (generate == 3) {
-				float seen[3] = { eye[0], eye[1], eye[2] };
-				Normalize(seen);
-				float along = 2 * Dot(seen, normal);
-				for (int i = 0; i < 3; i++) t[i] = seen[i] - along * normal[i];
+			if (!lighting) {
+				Copy4(out->diffuse, columns[3][i]);
+				Copy4(out->specular, columns[4][i]);
+			} else {
+				if (mdFrom) md = columns[mdFrom][i];
+				if (maFrom) ma = columns[maFrom][i];
+				if (msFrom) ms = columns[msFrom][i];
+				if (meFrom) me = columns[meFrom][i];
+				float d[3], sp[3] = { 0, 0, 0 };
+				for (int c = 0; c < 3; c++) d[c] = me[c] + ma[c] * ambient[c];
+				for (int k = 0; k < lightCount; k++) {
+					const Light & l = lights[k];
+					float to[3], fade = 1;
+					if (l.type == D3DLIGHT_DIRECTIONAL) {
+						Copy3(to, l.direction);
+					} else {
+						for (int c = 0; c < 3; c++) to[c] = l.position[c] - eye[c];
+						float distance = sqrtf(Dot(to, to));
+						if (distance > l.range) continue;
+						fade = 1 / std::max(l.attenuation[0] + distance * (l.attenuation[1] + distance * l.attenuation[2]), 1e-6f);
+						Normalize(to);
+					}
+					float facing = std::max(Dot(normal, to), 0.0f);
+					for (int c = 0; c < 3; c++) d[c] += fade * (md[c] * l.diffuse[c] * facing + ma[c] * l.ambient[c]);
+					if (specular && facing > 0) {
+						float half[3] = { to[0], to[1], to[2] - 1 };
+						if (localViewer) {
+							float seen[3] = { eye[0], eye[1], eye[2] };
+							Normalize(seen);
+							for (int c = 0; c < 3; c++) half[c] = to[c] - seen[c];
+						}
+						Normalize(half);
+						float shine = Dot(normal, half);
+						if (shine > 0) {
+							shine = powf(shine, power) * fade;
+							for (int c = 0; c < 3; c++) sp[c] += shine * l.specular[c] * ms[c];
+						}
+					}
+				}
+				for (int c = 0; c < 3; c++) out->diffuse[c] = Saturate(d[c]), out->specular[c] = Saturate(sp[c]);
+				out->diffuse[3] = Saturate(md[3]);
+				out->specular[3] = 0;
 			}
-			UINT size = flags & 7;
-			if (size) {
-				if (!generate) t[2] = 1, t[3] = 0;
-				float moved[4];
-				Transform(t, s.transforms[D3DTS_TEXTURE0 + stage], moved);
-				memcpy(t, moved, 16);
-				if (!(flags & 0x100)) t[3] = 1;
-				else if (size == 2) t[3] = t[1], t[1] = 0;
-				else if (size == 3) t[3] = t[2];
+			if (!fog) {
+				out->fog = 1;
+			} else if (fogMode == D3DFOG_NONE) {
+				out->fog = columns[4][i][3];
+			} else {
+				float depth = rangeFog ? sqrtf(Dot(eye, eye)) : fabsf(eye[2]);
+				if (fogMode == D3DFOG_EXP) out->fog = expf(-depth * fogDensity);
+				else if (fogMode == D3DFOG_EXP2) out->fog = expf(-(depth * fogDensity) * (depth * fogDensity));
+				else out->fog = fogFrom - depth * fogScale;
 			}
-			memcpy(out->uv[stage], t, 16);
+			for (int k = 0; k < usedCount; k++) {
+				const Stage & stage = used[k];
+				const float * from = columns[stage.from][i];
+				float * uv = out->uv[stage.to];
+				if (!stage.generate && !stage.size) {
+					Copy3(uv, from);
+					uv[3] = 1;
+					continue;
+				}
+				float t[4] = { from[0], from[1], from[2], 1 };
+				if (stage.generate == 1) {
+					Copy3(t, normal);
+				} else if (stage.generate == 2) {
+					Copy3(t, eye);
+				} else if (stage.generate == 3) {
+					float seen[3] = { eye[0], eye[1], eye[2] };
+					Normalize(seen);
+					float along = 2 * Dot(seen, normal);
+					for (int c = 0; c < 3; c++) t[c] = seen[c] - along * normal[c];
+				}
+				if (stage.size) {
+					if (!stage.generate) t[2] = 1, t[3] = 0;
+					float moved[4];
+					Transform(t, *stage.matrix, moved);
+					Copy4(t, moved);
+					if (!stage.divided) t[3] = 1;
+					else if (stage.size == 2) t[3] = t[1], t[1] = 0;
+					else if (stage.size == 3) t[3] = t[2];
+				}
+				Copy4(uv, t);
+			}
 		}
 	}
 }

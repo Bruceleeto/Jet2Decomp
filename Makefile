@@ -71,7 +71,7 @@ FLAGS := $(MACHINE) $(OPT) -g -pipe -MMD -MP \
          -include platform/include/msvc.h -Iplatform/include
 $(if $(HEAP),$(OBJS): FLAGS += -include platform/heap/heap.h)
 CFLAGS   = $(FLAGS) -std=gnu99 -fpermissive
-CXXFLAGS = $(FLAGS) -std=gnu++98 -fpermissive
+CXXFLAGS = $(FLAGS) -std=gnu++98 -fpermissive $(FAST)
 
 # Files are read straight into structures, whose packing was /Zp4 in the game and /Zp8 elsewhere.
 $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
@@ -81,6 +81,10 @@ $(BUILD)/platform/heap/kos.c.o: PACK := -mno-align-double -mno-ms-bitfields -Ipl
 
 # Every vertex and every sample goes through these on the CPU.
 $(BUILD)/platform/draw/%.o $(BUILD)/platform/gl/%.o $(BUILD)/platform/pvr/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 $(if $(DREAMCAST),,-msse2)
+# On the SH4: multiply and add in one, 1/sqrt by its instruction, sqrtf without errno, and short copies not made into calls
+ifdef DREAMCAST
+$(BUILD)/platform/draw/%.o $(BUILD)/platform/pvr/%.o: FAST := -ffast-math -fno-finite-math-only -ffp-contract=fast -fno-tree-loop-distribute-patterns
+endif
 
 .PHONY: all objects dreamcast disc check report clean
 all: $(TARGET)

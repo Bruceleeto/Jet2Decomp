@@ -11,6 +11,12 @@ struct VertexLayout {
 };
 struct VertexStream { const uint8_t * data; UINT stride; };
 
+/* floorf without the call, for what an int holds */
+inline float Floor(float x) {
+	float whole = (float)(int)x;
+	return whole > x ? whole - 1 : whole;
+}
+
 struct Shaded {
 	float position[4];        /* clip space of the whole target, as GL has it, y up */
 	float diffuse[4], specular[4];

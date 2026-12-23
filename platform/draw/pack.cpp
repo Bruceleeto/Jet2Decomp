@@ -103,24 +103,32 @@ UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices) 
 	Format f;
 	Read(p.format, &f);
 	const uint16_t * from = (const uint16_t *)((const BYTE *)(&p + 1) + first * p.stride);
+	const UINT whole = p.whole / 4, colours = f.colours, sets = 3 + f.normal * 3 + colours;
+	// the coordinates that differ, and where they go; the others are the same in all
+	UINT count2 = f.sets * 2, differing = 0, to[SETS * 2];
+	float origin[SETS * 2], step[SETS * 2];
 	float * v = (float *)vertices;
-	for (UINT n = 0; n < count; n++, v += p.whole / 4) {
-		for (UINT i = 0; i < f.Floats(); i++) {
-			v[f.Offset(i)] = p.step[i] ? p.origin[i] + *from++ * p.step[i] : p.origin[i];
-			if (i != 2) continue;
-			if (f.normal) {
-				float x = (int16_t)from[0] / 32767.0f, y = (int16_t)from[1] / 32767.0f, z = 1 - fabsf(x) - fabsf(y);
-				if (z < 0) {
-					float was = x;
-					x = (1 - fabsf(y)) * (x < 0 ? -1 : 1), y = (1 - fabsf(was)) * (y < 0 ? -1 : 1);
-				}
-				float scale = 1 / sqrtf(x * x + y * y + z * z);
-				v[3] = x * scale, v[4] = y * scale, v[5] = z * scale;
-				from += 2;
+	for (UINT i = 0; i < count2; i++) {
+		if (p.step[3 + i]) origin[differing] = p.origin[3 + i], step[differing] = p.step[3 + i], to[differing++] = sets + i;
+		else for (UINT n = 0; n < count; n++) v[n * whole + sets + i] = p.origin[3 + i];
+	}
+	const float x0 = p.origin[0], y0 = p.origin[1], z0 = p.origin[2], xs = p.step[0], ys = p.step[1], zs = p.step[2];
+	for (UINT n = 0; n < count; n++, v += whole) {
+		v[0] = x0 + (int)from[0] * xs, v[1] = y0 + (int)from[1] * ys, v[2] = z0 + (int)from[2] * zs;
+		from += 3;
+		uint16_t * colour = (uint16_t *)(v + 3);
+		if (f.normal) {
+			float x = (int16_t)from[0] * (1 / 32767.0f), y = (int16_t)from[1] * (1 / 32767.0f), z = 1 - fabsf(x) - fabsf(y);
+			if (z < 0) {
+				float was = x;
+				x = (1 - fabsf(y)) * (x < 0 ? -1 : 1), y = (1 - fabsf(was)) * (y < 0 ? -1 : 1);
 			}
-			memcpy(v + 3 + f.normal * 3, from, f.colours * 4);
-			from += f.colours * 2;
+			float scale = 1 / sqrtf(x * x + y * y + z * z);
+			v[3] = x * scale, v[4] = y * scale, v[5] = z * scale;
+			from += 2, colour += 6;
 		}
+		for (UINT i = 0; i < colours; i++, from += 2, colour += 2) colour[0] = from[0], colour[1] = from[1];
+		for (UINT i = 0; i < differing; i++) v[to[i]] = origin[i] + (int)*from++ * step[i];
 	}
 	return p.whole;
 }
