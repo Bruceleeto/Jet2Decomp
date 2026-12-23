@@ -307,16 +307,17 @@ void DrawBatch(const Batch & batch) {
 		Scissor(s_viewport.X, s_viewport.Y, s_viewport.Width, s_viewport.Height);
 	}
 	glEnable(GL_COLOR_SUM);
+	ShadeBatch(batch, NULL, batch.used);
 	for (size_t n = 0; n < batch.passCount; n++) {
 		const Pass & p = batch.passes[n];
 		if (n && blended && p.blend == BLEND_MULTIPLY) continue;   // it would darken what is behind
 		for (UINT i = 0; i < batch.used; i++) {
-			const Shaded & v = batch.vertices[i];
+			const Shaded & v = batch.shaded[i];
 			GLVertex & to = vertices[i];
 			float colour[4];
 			PassColours(p, v, blended, shine, colour, to.added);
 			for (int k = 0; k < 4; k++) to.colour[k] = Byte(colour[k]);
-			memcpy(to.position, v.position, 16);
+			memcpy(to.position, batch.places[i], 16);
 			to.position[1] *= upright;
 			to.fog = v.fog;
 			if (p.stage >= 0) {

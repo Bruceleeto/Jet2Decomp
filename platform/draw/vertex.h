@@ -18,7 +18,6 @@ inline float Floor(float x) {
 }
 
 struct Shaded {
-	float position[4];        /* clip space of the whole target, as GL has it, y up */
 	float diffuse[4], specular[4];
 	float fog;                /* 1: none of the fog's colour */
 	float uv[4][4];
@@ -42,7 +41,23 @@ void LayoutOfFormat(DWORD format, VertexLayout * layout);
 
 void ClipMatrix(D3DMATRIX * all);   /* the fixed pipeline's, from a mesh to the picture */
 
-/* The vertices from first on, with the texture coordinates of the stages in the mask; program NULL: the fixed pipeline, whose format has positions already transformed or not */
-void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
-                   const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out);
+/* What a draw's vertices are made of. Its slots are numbered from 0: slot n is vertex first + n, or which[n]. */
+struct Vertices {
+	const VertexProgram * program;   /* NULL: the fixed pipeline, whose format has positions already transformed or not */
+	const VertexLayout * layout;
+	bool transformed;
+	const VertexStream * streams;    /* the first with stride 0: a packed mesh */
+	const WORD * which;
+	UINT first;
+	UINT stages;                     /* a mask of those whose texture coordinates are wanted */
+};
+/* The positions of slots 0 to count - 1: clip space of the whole target, as GL has it, y up. Whether it made the rest too, as
+it does with a program that has little else to it. */
+bool PlaceVertices(const Vertices & vertices, UINT count, float (*places)[4], Shaded * shaded);
+/* The rest, of the slots listed, or of the first count (NULL) */
+void ShadeVertices(const Vertices & vertices, const UINT * slots, UINT count, Shaded * shaded);
+
+/* pack.cpp: those listed of a packed mesh, whole or only their positions; returns a vertex's bytes */
+UINT UnpackSome(const void * packed, const UINT * list, UINT count, void * vertices);
+void UnpackPlaces(const void * packed, const UINT * list, UINT count, float (*places)[4]);
 #endif

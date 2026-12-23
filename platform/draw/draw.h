@@ -28,7 +28,9 @@ struct Pass {
 const Colour WHITE = { 0, { 1, 1, 1 } }, BLACK = { 0, { 0, 0, 0 } }, DIFFUSE = { 1, { 1, 1, 1 } };
 
 struct Batch {
-	const Shaded * vertices;
+	float (*places)[4];      // the vertices' positions (vertex.h); DrawBatch may change them
+	Shaded * shaded;         // and the rest of them, once ShadeBatch has made it
+	const Vertices * unshaded;   // NULL: it is made
 	UINT used;               // vertices
 	D3DPRIMITIVETYPE type;
 	UINT count;              // vertices drawn, or indices
@@ -45,6 +47,13 @@ UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vert
 
 extern D3DTexture * g_bound[4];
 extern UINT g_draws, g_drawn;    // since the last frame, vertices the second
+extern UINT g_shaded;            // those of them that more than the position was made of, ever
+
+// The slots listed, or the first count (NULL). A vertex that no triangle needs costs only its position.
+inline void ShadeBatch(const Batch & batch, const UINT * slots, UINT count) {
+	g_shaded += count;
+	if (batch.unshaded) ShadeVertices(*batch.unshaded, slots, count, batch.shaded);
+}
 
 // A vertex's colour and the colour added to it in a pass
 inline void PassColours(const Pass & p, const Shaded & v, bool blended, bool shine, float colour[4], float added[3]) {

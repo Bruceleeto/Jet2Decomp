@@ -31,10 +31,35 @@ UINT TypeSize(BYTE type) {
 inline void Copy3(float * to, const float * from) { to[0] = from[0], to[1] = from[1], to[2] = from[2]; }
 inline void Copy4(float * to, const float * from) { to[0] = from[0], to[1] = from[1], to[2] = from[2], to[3] = from[3]; }
 
+enum { PIECE = 32 };                         // vertices read at once
+// The vertices listed of a stream: where they are, or unpacked
+struct Piece {
+	const uint8_t * data;
+	UINT stride;
+	const UINT * at;
+};
+Piece ReadPiece(const VertexStream * streams, UINT stream, const UINT * list, UINT count) {
+	static const UINT inOrder[PIECE] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };
+	static float unpacked[PIECE][16];
+	const VertexStream & s = streams[stream];
+	if (stream || s.stride) return { s.data, s.stride, list };
+	UINT size = UnpackSome(s.data, list, count, unpacked);
+	return { (const uint8_t *)unpacked, size, inOrder };
+}
+// Of count slots from the n-th listed on, the numbers in the streams
+inline void Numbers(const Vertices & v, const UINT * slots, UINT n, UINT count, UINT * list) {
+	for (UINT i = 0; i < count; i++) {
+		UINT slot = slots ? slots[n + i] : n + i;
+		list[i] = v.which ? v.which[slot] : v.first + slot;
+	}
+}
+
 // One attribute of count vertices, to four floats each
-void Fetch(const uint8_t * source, UINT stride, BYTE type, UINT count, float (*out)[4]) {
+void Fetch(const Piece & piece, UINT offset, BYTE type, UINT count, float (*out)[4]) {
 	int n = std::min(type >> 4, 4);
-#define VERTICES for (UINT i = 0; i < count; i++, source += stride)
+	const uint8_t * data = piece.data + offset, * source;
+	const UINT stride = piece.stride, * at = piece.at;
+#define VERTICES for (UINT i = 0; i < count && (source = data + at[i] * stride, true); i++)
 	switch (type) {
 	case 0x40:
 		VERTICES {
@@ -103,13 +128,103 @@ Source MakeSource(const DWORD * in, uint32_t negate, uint32_t swizzle, uint32_t 
 
 }  // namespace
 
-struct VertexProgram {
-	VertexLayout layout;
+struct Code {
 	std::vector<Op> ops;
 	std::vector<uint8_t> used;   // the constants read by number
 	uint32_t inputs;             // the registers read
 	bool clears;                 // it reads a temporary before it writes it
 };
+struct VertexProgram {
+	VertexLayout layout;
+	Code all, place, rest;       // place: only what makes the position; rest: only what makes the others
+	bool split;                  // whether those two are the less work, with most vertices needing no rest
+};
+
+namespace {
+
+// The operands an operation reads, and which components of each (bit k: the k-th)
+struct Reads { const Source * source[3]; int components[3]; };
+Reads ReadsOf(const Op & op) {
+	Reads r = {};
+	int mask = op.macMask | (op.outFromIlu ? 0 : op.outMask), wanted = 0, iluMask = op.iluMask | (op.outFromIlu ? op.outMask : 0), ilu = 0;
+	for (int k = 0; k < 4; k++) wanted |= (mask >> (3 - k) & 1) << k, ilu |= (iluMask >> (3 - k) & 1) << k;
+	if (op.mac) {
+		bool dot = op.mac >= 5 && op.mac <= 7;
+		r.source[0] = &op.a, r.components[0] = op.mac == 13 ? 1 : op.mac == 5 || op.mac == 6 ? 7 : dot ? 15 : wanted;
+		if (op.mac != 1 && op.mac != 3 && op.mac != 13) r.source[1] = &op.b, r.components[1] = op.mac == 5 ? 7 : dot ? 15 : wanted;
+		if (op.mac == 3 || op.mac == 4) r.source[2] = &op.c, r.components[2] = wanted;
+	}
+	if (op.ilu) r.source[2] = &op.c, r.components[2] |= op.ilu == 1 ? ilu : op.ilu == 7 ? 11 : 1;
+	return r;
+}
+int Registers(const Source & s, int components) {
+	int read = 0;
+	for (int k = 0; k < 4; k++) if (components >> k & 1) read |= 8 >> s.swizzle[k];
+	return read;
+}
+
+// The operations that the wanted registers need, of all; masks as in the operations, 8 for x
+Code MakeCode(const std::vector<Op> & all, int position, int others) {
+	Code code = {};
+	int temporaries[13] = {}, outputs[16] = {};
+	bool address = false;
+	temporaries[12] = position;
+	for (int i = 3; i < 16; i++) outputs[i] = others;
+	for (size_t n = all.size(); n--;) {
+		Op op = all[n];
+		int & out = op.out ? outputs[op.out] : temporaries[12];
+		int macMask = op.macMask, iluMask = op.iluMask, outMask = op.outMask;
+		op.macMask &= temporaries[op.macTo], op.iluMask &= temporaries[op.iluTo], op.outMask &= out;
+		if (macMask) temporaries[op.macTo] &= ~macMask;
+		if (iluMask) temporaries[op.iluTo] &= ~iluMask;
+		out &= ~outMask;
+		if (op.mac == 13 ? !address : !op.macMask && (op.outFromIlu || !op.outMask)) op.mac = 0;
+		if (op.mac == 13) address = false;
+		if (!op.iluMask && !(op.outFromIlu && op.outMask)) op.ilu = 0;
+		if (!op.mac && !op.ilu) continue;
+		Reads reads = ReadsOf(op);
+		for (int i = 0; i < 3; i++) {
+			const Source * s = reads.source[i];
+			if (!s || !reads.components[i]) continue;
+			if (s->kind == 1) temporaries[s->index] |= Registers(*s, reads.components[i]);
+			if (s->kind == 3 && s->relative) address = true;
+		}
+		code.ops.push_back(op);
+	}
+	std::reverse(code.ops.begin(), code.ops.end());
+
+	bool used[192] = {};
+	int written[13] = {};
+	for (Op & op : code.ops) {
+		Reads reads = ReadsOf(op);
+		for (int i = 0; i < 3; i++) {
+			const Source * s = reads.source[i];
+			if (!s) continue;
+			if (s->kind == 1) code.clears |= (Registers(*s, reads.components[i]) & ~written[s->index]) != 0;
+			if (s->kind == 2) code.inputs |= 1 << s->index;
+			if (s->kind == 3 && !s->relative) used[s->index] = true;
+		}
+		// A result that goes to one register, which the operation does not read, needs no copy
+		auto read = [&](int temporary) {
+			for (const Source * s : { &op.a, &op.b, &op.c }) if (s->kind == 1 && s->index == temporary) return true;
+			return false;
+		};
+		int macOut = op.outFromIlu ? 0 : op.outMask, iluOut = op.outFromIlu ? op.outMask : 0;
+		if (op.macMask && !macOut) op.macDirect = read(op.macTo) ? 0 : 1;
+		if (macOut && !op.macMask) op.macDirect = !op.out && read(12) ? 0 : 2;
+		if (op.ilu == 1 && (op.macDirect || !(op.macMask | macOut))) {
+			if (op.iluMask && !iluOut) op.iluDirect = read(op.iluTo) ? 0 : 1;
+			if (iluOut && !op.iluMask) op.iluDirect = !op.out && read(12) ? 0 : 2;
+		}
+		written[op.macTo] |= op.macMask, written[op.iluTo] |= op.iluMask;
+		if (!op.out) written[12] |= op.outMask;
+	}
+	code.clears |= (position & ~written[12]) != 0;
+	for (int i = 0; i < 192; i++) if (used[i]) code.used.push_back(i);
+	return code;
+}
+
+}  // namespace
 
 VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 	VertexProgram * program = new VertexProgram();
@@ -135,8 +250,7 @@ VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 			token += 4 * (t >> 25 & 15);   // constants of its own: the game has none
 		}
 	}
-	bool used[192] = {};
-	uint8_t written[13] = {};
+	std::vector<Op> ops;
 	UINT length = code[0] >> 16;
 	code++;
 	for (UINT n = 0; n < length; n++, code += 4) {
@@ -157,42 +271,13 @@ VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 		op.outFromIlu = Field(in[3], 2, 1);
 		if (Field(in[3], 11, 1) && (op.outFromIlu ? op.ilu != 0 : op.mac && op.mac != 13)) op.outMask = Field(in[3], 12, 4);
 		op.out = Field(in[3], 3, 8) & 15;
-		for (const Source * s : { &op.a, &op.b, &op.c })
-			if (s->kind == 3 && !s->relative) used[s->index] = true;
-			else if (s->kind == 2) program->inputs |= 1 << s->index;
-		// A result that goes to one register, which the operation does not read, needs no copy
-		auto reads = [&](int temporary) {
-			for (const Source * s : { &op.a, &op.b, &op.c }) if (s->kind == 1 && s->index == temporary) return true;
-			return false;
-		};
-		int macOut = op.outFromIlu ? 0 : op.outMask, iluOut = op.outFromIlu ? op.outMask : 0;
-		if (op.macMask && !macOut) op.macDirect = reads(op.macTo) ? 0 : 1;
-		if (macOut && !op.macMask) op.macDirect = !op.out && reads(12) ? 0 : 2;
-		if (op.ilu == 1 && (op.macDirect || !(op.macMask | macOut))) {
-			if (op.iluMask && !iluOut) op.iluDirect = reads(op.iluTo) ? 0 : 1;
-			if (iluOut && !op.iluMask) op.iluDirect = !op.out && reads(12) ? 0 : 2;
-		}
-		auto read = [&](const Source & s, int components) {
-			if (s.kind == 1) for (int k = 0; k < 4; k++) if (components >> k & 1) program->clears |= !(written[s.index] >> s.swizzle[k] & 1);
-		};
-		if (op.mac) {
-			int components = op.mac == 13 ? 1 : op.mac == 5 ? 7 : 15;
-			read(op.a, components);
-			if (op.mac != 1 && op.mac != 3 && op.mac != 13) read(op.b, op.mac == 6 ? 15 : components);
-			if (op.mac == 3 || op.mac == 4) read(op.c, 15);
-		}
-		if (op.ilu) read(op.c, op.ilu == 1 ? 15 : op.ilu == 7 ? 11 : 1);
-		for (int k = 0; k < 4; k++) {
-			if (op.macMask & 8 >> k) written[op.macTo] |= 1 << k;
-			if (op.iluMask & 8 >> k) written[op.iluTo] |= 1 << k;
-			if (op.outMask & 8 >> k && !op.out) written[12] |= 1 << k;
-		}
-		program->ops.push_back(op);
+		ops.push_back(op);
 		if (Field(in[3], 0, 1)) break;
 	}
-	program->clears |= written[12] != 15;
-	for (int i = 0; i < 192; i++)
-		if (used[i]) program->used.push_back(i);
+	program->all = MakeCode(ops, 15, 15);
+	program->place = MakeCode(ops, 15, 0);
+	program->rest = MakeCode(ops, 0, 15);
+	program->split = program->place.ops.size() + program->rest.ops.size() / 2 < program->all.ops.size();
 	return program;
 }
 void FreeVertexProgram(VertexProgram * program) { delete program; }
@@ -233,7 +318,7 @@ struct Machine {
 		return scratch;
 	}
 
-	void Run(const VertexProgram & program) {
+	void Run(const Code & program) {
 		Lane sa[4], sb[4], sc[4], ownM[4], l[4];
 		for (const Op & op : program.ops) {
 			Lane * m = op.macDirect == 1 ? r[op.macTo] : op.macDirect == 2 ? op.out ? o[op.out] : r[12] : ownM;
@@ -325,7 +410,11 @@ struct Machine {
 
 inline float Saturate(float x) { return x > 0 ? x < 1 ? x : 1 : 0; }
 
-void RunProgram(const VertexProgram & program, const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
+// places, shaded: NULL if not wanted
+void RunProgram(const Code & program, const Vertices & from, const UINT * slots, UINT count, float (*places)[4], Shaded * shaded) {
+	const VertexLayout & layout = from.program->layout;
+	const VertexStream * streams = from.streams;
+	const UINT stages = from.stages;
 	static Machine machine;
 	const VertexState & s = g_vertexState;
 	const D3DVIEWPORT8 & view = s.viewport;
@@ -341,35 +430,42 @@ void RunProgram(const VertexProgram & program, const VertexStream * streams, UIN
 	// what a program does not write stays as it is here, for all of the vertices
 	for (int reg = 0; reg < 16; reg++) {
 		for (int k = 0; k < 4; k++) EACH machine.o[reg][k][i] = k == 3 || reg == 5 ? 1.0f : 0.0f;
-		if (program.inputs >> reg & 1 && !(program.layout.present >> reg & 1 && streams[program.layout.slot[reg].stream].data))
+		if (program.inputs >> reg & 1 && !(layout.present >> reg & 1 && streams[layout.slot[reg].stream].data))
 			for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = Missing(reg)[k];
 	}
 	const float acrossScale = 2 / s.targetWidth, downScale = 2 / s.targetHeight;
-	for (UINT done = 0; done < count; done += N, out += N) {
+	for (UINT done = 0; done < count; done += N) {
 		int n = std::min(count - done, (UINT)N);
+		UINT list[N];
+		Numbers(from, slots, done, n, list);
+		Piece pieces[4];
+		UINT read = 0;
 		for (int reg = 0; reg < 16; reg++) {
 			if (!(program.inputs >> reg & 1)) continue;
-			const auto & slot = program.layout.slot[reg];
-			const VertexStream & stream = streams[slot.stream];
-			if (program.layout.present >> reg & 1 && stream.data) {
+			const auto & slot = layout.slot[reg];
+			if (layout.present >> reg & 1 && streams[slot.stream].data) {
+				if (!(read >> slot.stream & 1)) pieces[slot.stream] = ReadPiece(streams, slot.stream, list, n), read |= 1 << slot.stream;
 				float column[N][4];
 				for (int i = n; i < N; i++) column[i][0] = column[i][1] = column[i][2] = column[i][3] = 0;
-				Fetch(stream.data + (first + done) * stream.stride + slot.offset, stream.stride, slot.type, n, column);
+				Fetch(pieces[slot.stream], slot.offset, slot.type, n, column);
 				for (int k = 0; k < 4; k++) EACH machine.v[reg][k][i] = column[i][k];
 			}
 		}
 		if (program.clears) memset(machine.r, 0, sizeof machine.r);
 		memset(machine.a0, 0, sizeof machine.a0);
 		machine.Run(program);
-		for (int i = 0; i < n; i++) {
-			Shaded & v = out[i];
+		if (places) for (int i = 0; i < n; i++) {
+			float * place = places[slots ? slots[done + i] : done + i];
 			const auto & r = machine.r[12];
 			float w = r[3][i];
 			if (fabsf(w) < 1e-10f) w = w < 0 ? -1e-10f : 1e-10f;
-			v.position[0] = (r[0][i] * acrossScale - 1) * w;
-			v.position[1] = (1 - r[1][i] * downScale) * w;
-			v.position[2] = (r[2][i] * 2 - 1) * w;
-			v.position[3] = w;
+			place[0] = (r[0][i] * acrossScale - 1) * w;
+			place[1] = (1 - r[1][i] * downScale) * w;
+			place[2] = (r[2][i] * 2 - 1) * w;
+			place[3] = w;
+		}
+		if (shaded) for (int i = 0; i < n; i++) {
+			Shaded & v = shaded[slots ? slots[done + i] : done + i];
 			for (int k = 0; k < 4; k++) {
 				v.diffuse[k] = Saturate(machine.o[3][k][i]);
 				v.specular[k] = Saturate(machine.o[4][k][i]);
@@ -420,15 +516,55 @@ struct Light {
 	float diffuse[4], specular[4], ambient[4], position[4], direction[3], range, attenuation[3];
 };
 
-void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
+void PlaceFixed(const Vertices & from, UINT count, float (*places)[4]) {
+	const VertexState & s = g_vertexState;
+	const D3DVIEWPORT8 & view = s.viewport;
+	const auto & slot = from.layout->slot[0];
+	const bool packed = !slot.stream && !from.streams[0].stride;
+	// to the clip space of the whole target, by way of the viewport's
+	D3DMATRIX all, place;
+	ClipMatrix(&all);
+	place = all;
+	for (int i = 0; i < 4; i++) {
+		const float * c = all.m[i];
+		place.m[i][0] = (c[0] * view.Width + c[3] * (2 * view.X + view.Width)) / s.targetWidth - c[3];
+		place.m[i][1] = c[3] - (c[3] * (2 * view.Y + view.Height) - c[1] * view.Height) / s.targetHeight;
+		place.m[i][2] = 2 * (c[2] * (view.MaxZ - view.MinZ) + c[3] * view.MinZ) - c[3];
+	}
+	const float acrossScale = 2 / s.targetWidth, downScale = 2 / s.targetHeight;
+	for (UINT n = 0; n < count; n += PIECE) {
+		const UINT size = std::min((UINT)PIECE, count - n);
+		UINT list[PIECE];
+		float at[PIECE][4];
+		Numbers(from, NULL, n, size, list);
+		if (packed) UnpackPlaces(from.streams[0].data, list, size, at);
+		else Fetch(ReadPiece(from.streams, slot.stream, list, size), slot.offset, slot.type, size, at);
+		for (UINT i = 0; i < size; i++) {
+			float x = at[i][0], y = at[i][1], z = at[i][2], * to = places[n + i];
+			if (from.transformed) {
+				float w = at[i][3] == 0 ? 1 : 1 / fabsf(at[i][3]);
+				to[0] = (x * acrossScale - 1) * w;
+				to[1] = (1 - y * downScale) * w;
+				to[2] = (Saturate(z) * 2 - 1) * w;
+				to[3] = w;
+			} else {
+				for (int j = 0; j < 4; j++) to[j] = x * place.m[0][j] + y * place.m[1][j] + z * place.m[2][j] + place.m[3][j];
+			}
+		}
+	}
+}
+
+void ShadeFixed(const Vertices & from, const UINT * slots, UINT count, Shaded * shaded) {
+	const VertexLayout & layout = *from.layout;
+	const bool transformed = from.transformed;
+	const VertexStream * streams = from.streams;
+	const UINT stages = from.stages;
 	const VertexState & s = g_vertexState;
 	const DWORD * rs = g_renderStates;
-	const D3DVIEWPORT8 & view = s.viewport;
 	bool lighting = rs[D3DRS_LIGHTING] && !transformed, specular = rs[D3DRS_SPECULARENABLE] != 0;
 	const D3DMATRIX & viewMatrix = s.transforms[D3DTS_VIEW];
-	D3DMATRIX worldView, all;
+	D3DMATRIX worldView;
 	Multiply(s.transforms[D3DTS_WORLD], viewMatrix, &worldView);
-	Multiply(worldView, s.transforms[D3DTS_PROJECTION], &all);
 	float normals[3][3], ambient[3];
 	NormalMatrix(worldView, normals);
 	for (int i = 0; i < 3; i++) ambient[i] = (rs[D3DRS_AMBIENT] >> (16 - 8 * i) & 255) / 255.0f;
@@ -468,7 +604,7 @@ void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream 
 
 	struct Stage { int to, from; UINT generate, size; bool divided; const D3DMATRIX * matrix; } used[4];
 	int usedCount = 0;
-	UINT reads = 1 | 1 << 3 | 1 << 4;
+	UINT reads = 1 << 3 | 1 << 4;
 	bool normalled = lighting, localViewer = rs[D3DRS_LOCALVIEWER] != 0;
 	bool eyed = fog && rs[D3DRS_RANGEFOGENABLE];   // where it is to the eye, and not only how far in front of it
 	for (int k = 0; k < lightCount; k++) eyed |= lights[k].type != D3DLIGHT_DIRECTIONAL || (specular && localViewer);
@@ -482,50 +618,38 @@ void RunFixed(const VertexLayout & layout, bool transformed, const VertexStream 
 		if (t.generate) normalled = eyed = true;
 	}
 	if (normalled) reads |= 1 << 2;
-	const UINT BATCH = 32;
-	static float columns[13][BATCH][4];
+	const DWORD fogMode = transformed ? D3DFOG_NONE : rs[D3DRS_FOGTABLEMODE];
+	const bool deep = fog && fogMode != D3DFOG_NONE;
+	if (!transformed && (eyed || deep)) reads |= 1;
+	static float columns[13][PIECE][4];
 	UINT fetched = 0;
 	for (int reg = 0; reg < 13; reg++) {
 		if (!(reads >> reg & 1)) continue;
 		if (layout.present >> reg & 1 && streams[layout.slot[reg].stream].data) fetched |= 1 << reg;
-		else for (UINT i = 0; i < BATCH; i++) Copy4(columns[reg][i], Missing(reg));
-	}
-	// to the clip space of the whole target, by way of the viewport's
-	D3DMATRIX place = all;
-	const float acrossScale = 2 / s.targetWidth, downScale = 2 / s.targetHeight;
-	for (int i = 0; i < 4; i++) {
-		const float * c = all.m[i];
-		place.m[i][0] = (c[0] * view.Width + c[3] * (2 * view.X + view.Width)) / s.targetWidth - c[3];
-		place.m[i][1] = c[3] - (c[3] * (2 * view.Y + view.Height) - c[1] * view.Height) / s.targetHeight;
-		place.m[i][2] = 2 * (c[2] * (view.MaxZ - view.MinZ) + c[3] * view.MinZ) - c[3];
+		else for (UINT i = 0; i < PIECE; i++) Copy4(columns[reg][i], Missing(reg));
 	}
 	const bool normalize = rs[D3DRS_NORMALIZENORMALS] != 0, rangeFog = rs[D3DRS_RANGEFOGENABLE] != 0;
-	const DWORD fogMode = transformed ? D3DFOG_NONE : rs[D3DRS_FOGTABLEMODE];
 	const float fogScale = fogEnd != fogStart ? 1 / (fogEnd - fogStart) : 0, fogFrom = fogEnd != fogStart ? fogEnd * fogScale : 1;
 
-	for (UINT n = 0; n < count; n += BATCH) {
-		const UINT size = std::min(BATCH, count - n);
+	for (UINT n = 0; n < count; n += PIECE) {
+		const UINT size = std::min((UINT)PIECE, count - n);
+		UINT list[PIECE], read = 0;
+		Piece pieces[4];
+		Numbers(from, slots, n, size, list);
 		for (int reg = 0; reg < 13; reg++) {
 			if (!(fetched >> reg & 1)) continue;
 			const auto & slot = layout.slot[reg];
-			const VertexStream & stream = streams[slot.stream];
-			Fetch(stream.data + (first + n) * stream.stride + slot.offset, stream.stride, slot.type, size, columns[reg]);
+			if (!(read >> slot.stream & 1)) pieces[slot.stream] = ReadPiece(streams, slot.stream, list, size), read |= 1 << slot.stream;
+			Fetch(pieces[slot.stream], slot.offset, slot.type, size, columns[reg]);
 		}
-		for (UINT i = 0; i < size; i++, out++) {
+		for (UINT i = 0; i < size; i++) {
+			Shaded * out = &shaded[slots ? slots[n + i] : n + i];
 			const float * at = columns[0][i];
 			float eye[3] = { 0, 0, 1 }, normal[3] = { 0, 0, 1 };
-			if (transformed) {
-				float w = at[3] == 0 ? 1 : 1 / fabsf(at[3]);
-				out->position[0] = (at[0] * acrossScale - 1) * w;
-				out->position[1] = (1 - at[1] * downScale) * w;
-				out->position[2] = (Saturate(at[2]) * 2 - 1) * w;
-				out->position[3] = w;
-				eye[2] = w;
-			} else {
+			if (!transformed) {
 				float x = at[0], y = at[1], z = at[2];
-				for (int j = 0; j < 4; j++) out->position[j] = x * place.m[0][j] + y * place.m[1][j] + z * place.m[2][j] + place.m[3][j];
 				if (eyed) for (int j = 0; j < 3; j++) eye[j] = x * worldView.m[0][j] + y * worldView.m[1][j] + z * worldView.m[2][j] + worldView.m[3][j];
-				else if (fog) eye[2] = x * worldView.m[0][2] + y * worldView.m[1][2] + z * worldView.m[2][2] + worldView.m[3][2];
+				else if (deep) eye[2] = x * worldView.m[0][2] + y * worldView.m[1][2] + z * worldView.m[2][2] + worldView.m[3][2];
 				if (normalled) {
 					Rotate(columns[2][i], normals, normal);
 					if (normalize) Normalize(normal);
@@ -650,9 +774,14 @@ void ClipMatrix(D3DMATRIX * all) {
 	Multiply(worldView, s.transforms[D3DTS_PROJECTION], all);
 }
 
-void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
-                   const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
-	PROFILE(program ? PROFILE_PROGRAMS : PROFILE_FIXED);
-	if (program) RunProgram(*program, streams, first, count, stages, out);
-	else RunFixed(*layout, transformed, streams, first, count, stages, out);
+bool PlaceVertices(const Vertices & v, UINT count, float (*places)[4], Shaded * shaded) {
+	PROFILE(v.program ? PROFILE_PROGRAMS : PROFILE_FIXED);
+	if (!v.program) return PlaceFixed(v, count, places), false;
+	if (v.program->split) return RunProgram(v.program->place, v, NULL, count, places, NULL), false;
+	return RunProgram(v.program->all, v, NULL, count, places, shaded), true;
+}
+void ShadeVertices(const Vertices & v, const UINT * slots, UINT count, Shaded * shaded) {
+	PROFILE(v.program ? PROFILE_PROGRAMS : PROFILE_FIXED);
+	if (v.program) RunProgram(v.program->rest, v, slots, count, NULL, shaded);
+	else ShadeFixed(v, slots, count, shaded);
 }

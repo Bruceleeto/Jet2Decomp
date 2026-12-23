@@ -11,7 +11,7 @@
 #include "../profile.h"
 
 D3DTexture * g_bound[4];
-UINT g_draws, g_drawn;
+UINT g_draws, g_drawn, g_shaded;
 
 namespace {
 
@@ -215,8 +215,11 @@ void StagePasses(std::vector<Pass> & passes) {
 
 // ---- drawing ----
 
-void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const WORD * indices) {
+struct Place { float at[4]; };
+// which: the vertices that the indices are the places of, or NULL
+void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const WORD * indices, const WORD * which = NULL, UINT whichCount = 0) {
 	static std::vector<Shaded> shaded;
+	static std::vector<Place> places;
 	static std::vector<WORD> own;
 	static std::vector<Pass> passes;
 	if (!count) return;
@@ -225,7 +228,9 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	bool transformed = !program && (s_vertexShader & 0xE) == 4;
 
 	UINT low = 0, high = count - 1;
-	if (indices) {
+	if (which) {
+		high = whichCount - 1;
+	} else if (indices) {
 		low = 0xFFFF, high = 0;
 		for (UINT i = 0; i < count; i++) low = std::min(low, (UINT)indices[i]), high = std::max(high, (UINT)indices[i]);
 	}
@@ -243,39 +248,37 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	UINT stages = 0;
 	for (const Pass & p : passes)
 		if (p.stage >= 0) stages |= 1 << p.stage;
-	if (shaded.size() < used) shaded.resize(used);
-	static std::vector<BYTE> whole;
-	VertexStream unpacked = streams[0];
-	if (!unpacked.stride) {
-		PROFILE(PROFILE_UNPACK);
-		unpacked.stride = RenderUnpack(streams[0].data, 0, 0, NULL);
-		if (whole.size() < used * unpacked.stride) whole.resize(used * unpacked.stride);
-		RenderUnpack(streams[0].data, low, used, whole.data());
-		unpacked.data = whole.data() - low * unpacked.stride;
-		streams = &unpacked;             // only meshes of one stream are packed
-	}
-	ShadeVertices(program, &s_formatLayout, transformed, streams, low, used, stages, shaded.data());
+	if (shaded.size() < used) shaded.resize(used), places.resize(used);
+	Vertices vertices = { program, &s_formatLayout, transformed, streams, which, low, stages };
+	bool whole = PlaceVertices(vertices, used, &places[0].at, shaded.data());
 	if (sprites) {
 		// a square about each point, with the texture of the last stage
 		std::vector<Shaded> corners;
+		std::vector<Place> cornerPlaces;
+		if (!whole) ShadeVertices(vertices, NULL, used, shaded.data());
+		whole = true;
 		float size = *(const float *)&rs[D3DRS_POINTSIZE], c = *(const float *)&rs[D3DRS_POINTSCALE_C];
 		for (UINT i = 0; i < count; i++) {
-			Shaded v = shaded[indices ? indices[i] - low : i];
-			float w = v.position[3], wide = size;
+			UINT slot = indices ? indices[i] - low : i;
+			Shaded v = shaded[slot];
+			float w = places[slot].at[3], wide = size;
 			if (w <= 0) continue;
 			if (rs[D3DRS_POINTSCALEENABLE] && c > 0) wide = s_viewport.Height * size / (sqrtf(c) * w);
 			wide = std::min(wide, 64.0f);
 			for (int k = 0; k < 4; k++) {
 				Shaded corner = v;
 				float x = k == 1 || k == 2, y = k > 1;
-				corner.position[0] += (x * 2 - 1) * wide / g_vertexState.targetWidth * w;
-				corner.position[1] -= (y * 2 - 1) * wide / g_vertexState.targetHeight * w;
+				Place at = places[slot];
+				at.at[0] += (x * 2 - 1) * wide / g_vertexState.targetWidth * w;
+				at.at[1] -= (y * 2 - 1) * wide / g_vertexState.targetHeight * w;
+				cornerPlaces.push_back(at);
 				corner.uv[3][0] = x, corner.uv[3][1] = y, corner.uv[3][3] = 1;
 				corners.push_back(corner);
 			}
 		}
 		if (corners.empty()) return;
 		shaded.swap(corners);
+		places.swap(cornerPlaces);
 		used = count = shaded.size();
 		indices = NULL;
 		type = D3DPT_QUADLIST;
@@ -285,7 +288,7 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 		for (UINT i = 0; i < count; i++) own[i] = indices[i] - low;
 		indices = own.data();
 	}
-	Batch batch = { shaded.data(), used, type, count, indices, passes.data(), passes.size(), transformed, program != NULL };
+	Batch batch = { &places[0].at, shaded.data(), whole ? NULL : &vertices, used, type, count, indices, passes.data(), passes.size(), transformed, program != NULL };
 	DrawBatch(batch);
 }
 
@@ -366,32 +369,24 @@ void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, U
 	enum { PIECE = 3072 };               // indices: even, for strips, and of whole triangles
 	static WORD seen[PIECE * 2 + 8];
 	static std::vector<WORD> place;      // of each of the mesh's vertices among those used, between the least and the greatest
-	static std::vector<BYTE> whole;
+	static std::vector<WORD> which;
 	const void * packed = s_streams[0].data;
 	D3DMATRIX clip;
 	bool fixed = !(s_vertexShader & 1);  // a program may move them anywhere
 	if (fixed) ClipMatrix(&clip);
-	UINT size = RenderUnpack(packed, 0, 0, NULL), rest = type == D3DPT_TRIANGLESTRIP ? 2 : 0;   // the next piece begins with the last two
+	UINT rest = type == D3DPT_TRIANGLESTRIP ? 2 : 0;   // the next piece begins with the last two
 	for (UINT at = 0; at + rest < total; at += PIECE) {
 		UINT count = UnpackInView(indices, first + at, std::min(total - at, PIECE + rest), packed, fixed ? &clip : NULL, seen);
 		if (!count) continue;
 		// only the vertices that they use, in their own order
 		UINT low = 0xFFFF, high = 0, used = 0;
 		for (UINT i = 0; i < count; i++) low = std::min(low, (UINT)seen[i]), high = std::max(high, (UINT)seen[i]);
-		place.assign(high - low + 2, 0);     // the last ends the last run
+		place.assign(high - low + 1, 0);
 		for (UINT i = 0; i < count; i++) place[seen[i] - low] = 1;
-		for (WORD p : place) used += p;
-		if (whole.size() < used * size) whole.resize(used * size);
-		used = 0;
-		for (UINT v = 0; v <= high - low; v++) {
-			if (!place[v]) continue;
-			UINT from = v, to = used;
-			while (place[v]) place[v++] = used++;
-			RenderUnpack(packed, low + from, v - from, &whole[to * size]);
-		}
+		which.clear();
+		for (UINT v = 0; v <= high - low; v++) if (place[v]) place[v] = used++, which.push_back(low + v);
 		for (UINT i = 0; i < count; i++) seen[i] = place[seen[i] - low];
-		VertexStream streams[4] = { { whole.data(), size } };
-		Draw(type, count, streams, seen);
+		Draw(type, count, s_streams, seen, which.data(), used);
 	}
 }
 

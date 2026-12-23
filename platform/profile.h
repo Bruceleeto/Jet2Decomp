@@ -7,7 +7,7 @@ enum ProfileSection {
 	PROFILE_FIXED,      // vertices by the fixed pipeline
 	PROFILE_PROGRAMS,   // and by vertex programs
 	PROFILE_DRAWS,      // a draw's passes, but the below
-	PROFILE_POINTS,     // each pass's colours, fog and coordinates
+	PROFILE_POINTS,     // places in the picture, then each pass's colours, fog and coordinates
 	PROFILE_STRIPS,     // its triangles: culled, cut, and made into strips
 	PROFILE_TEXTURES,   // made and put in video memory
 	PROFILE_SUBMIT,     // the lists to the chip
@@ -30,7 +30,7 @@ struct ProfileScope {
 #define PROFILE(section) ProfileScope PROFILE_NAME(profile, __LINE__)(section)
 void ProfilerStart();                    // once the chip is started, before the textures
 void ProfilerDraw();                     // the last in the open translucent list
-void ProfilerFrame(unsigned draws, unsigned vertices, unsigned sent);   // since the last one
+void ProfilerFrame(unsigned draws, unsigned vertices, unsigned shaded, unsigned sent);   // since the last one
 enum { PROFILER_BYTES = 192 * 1024 };    // of vertices, at most, while it is shown
 #else
 #define PROFILE(section) ((void)0)

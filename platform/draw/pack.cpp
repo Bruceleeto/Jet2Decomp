@@ -97,12 +97,13 @@ void RenderPack(const void * vertices, UINT count, DWORD format, void * out) {
 	}
 }
 
-UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices) {
+namespace {
+// The list NULL: in order from the first
+UINT Unpack(const void * packed, UINT first, const UINT * list, UINT count, void * vertices) {
 	const Packed & p = *(const Packed *)packed;
-	if (!vertices) return p.whole;
 	Format f;
 	Read(p.format, &f);
-	const uint16_t * from = (const uint16_t *)((const BYTE *)(&p + 1) + first * p.stride);
+	const BYTE * mesh = (const BYTE *)(&p + 1);
 	const UINT whole = p.whole / 4, colours = f.colours, sets = 3 + f.normal * 3 + colours;
 	// the coordinates that differ, and where they go; the others are the same in all
 	UINT count2 = f.sets * 2, differing = 0, to[SETS * 2];
@@ -114,6 +115,7 @@ UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices) 
 	}
 	const float x0 = p.origin[0], y0 = p.origin[1], z0 = p.origin[2], xs = p.step[0], ys = p.step[1], zs = p.step[2];
 	for (UINT n = 0; n < count; n++, v += whole) {
+		const uint16_t * from = (const uint16_t *)(mesh + (list ? list[n] : first + n) * p.stride);
 		v[0] = x0 + (int)from[0] * xs, v[1] = y0 + (int)from[1] * ys, v[2] = z0 + (int)from[2] * zs;
 		from += 3;
 		uint16_t * colour = (uint16_t *)(v + 3);
@@ -131,6 +133,21 @@ UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices) 
 		for (UINT i = 0; i < differing; i++) v[to[i]] = origin[i] + (int)*from++ * step[i];
 	}
 	return p.whole;
+}
+}  // namespace
+UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices) {
+	return vertices ? Unpack(packed, first, NULL, count, vertices) : ((const Packed *)packed)->whole;
+}
+UINT UnpackSome(const void * packed, const UINT * list, UINT count, void * vertices) { return Unpack(packed, 0, list, count, vertices); }
+void UnpackPlaces(const void * packed, const UINT * list, UINT count, float (*out)[4]) {
+	const Packed & p = *(const Packed *)packed;
+	const BYTE * mesh = (const BYTE *)(&p + 1);
+	const UINT stride = p.stride;
+	const float x0 = p.origin[0], y0 = p.origin[1], z0 = p.origin[2], xs = p.step[0], ys = p.step[1], zs = p.step[2];
+	for (UINT n = 0; n < count; n++) {
+		const uint16_t * from = (const uint16_t *)(mesh + list[n] * stride);
+		out[n][0] = x0 + (int)from[0] * xs, out[n][1] = y0 + (int)from[1] * ys, out[n][2] = z0 + (int)from[2] * zs;
+	}
 }
 
 // ---- indices ----

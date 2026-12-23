@@ -41,14 +41,18 @@ public:
 	bool empty() const { return !count; }
 	Command & operator[](size_t i) { return blocks[i / BLOCK][i % BLOCK]; }
 	Command & back() { return (*this)[count - 1]; }
-	void push_back(const Command & c) {
+	Command & Add() {
 		if (count == blocks.size() * BLOCK) {
 			void * memory;
-			if (posix_memalign(&memory, 32, BLOCK * sizeof(Command))) return;
+			if (posix_memalign(&memory, 32, BLOCK * sizeof(Command))) abort();
 			blocks.push_back((Command *)memory);
 		}
-		// by words: a copy of the whole is a call on the SH4
-		uint32_t * to = (uint32_t *)&(*this)[count++];
+		return (*this)[count++];
+	}
+	void push_back(const Command & c) { Copy(Add(), c); }
+	// by words: a copy of the whole is a call on the SH4
+	static void Copy(Command & out, const Command & c) {
+		uint32_t * to = (uint32_t *)&out;
 		const uint32_t * from = (const uint32_t *)&c;
 		for (int i = 0; i < 8; i += 4) to[i] = from[i], to[i + 1] = from[i + 1], to[i + 2] = from[i + 2], to[i + 3] = from[i + 3];
 	}
@@ -168,7 +172,6 @@ struct Output {
 	bool flat;                                 // the depth is not the vertex's
 	float flatDepth;
 	float limits[4];                           // of the viewport in clip space, when it is not the whole target
-	bool limited;
 	bool solid, addsNone;                      // alpha is 1, and nothing is added, at every vertex
 };
 
@@ -185,27 +188,27 @@ float Inside(const Output & o, const Point & p, int edge) {
 	default: return o.limits[3] * p.w - p.y;
 	}
 }
-inline int Outside(const Output & o, const Point & p) {
-	return (p.z + p.w < 0) | (p.w - 1e-4f < 0) << 1 | (p.x - o.limits[0] * p.w < 0) << 2 | (o.limits[1] * p.w - p.x < 0) << 3
-		| (p.y - o.limits[2] * p.w < 0) << 4 | (o.limits[3] * p.w - p.y < 0) << 5;
+inline int Outside(const float * limits, const float * p) {
+	const float x = p[0], y = p[1], z = p[2], w = p[3];
+	return (z + w < 0) | (w - 1e-4f < 0) << 1 | (x - limits[0] * w < 0) << 2 | (limits[1] * w - x < 0) << 3
+		| (y - limits[2] * w < 0) << 4 | (limits[3] * w - y < 0) << 5;
 }
 
-inline void Make(const Output & o, const Point & p, pvr_vertex_t & v) {
+// What a vertex is painted with, as the chip takes it
+inline void Paint(const Output & o, const float * colour, const float * added, pvr_vertex_t & v) {
+	v.argb = (o.solid ? 255u : Byte(colour[3])) << 24 | Byte(colour[0]) << 16 | Byte(colour[1]) << 8 | Byte(colour[2]);
+	v.oargb = o.addsNone ? 0 : Byte(added[0]) << 16 | Byte(added[1]) << 8 | Byte(added[2]);
+}
+void Emit(const Output & o, const Point & p, bool last) {
+	pvr_vertex_t & v = o.list->Add().vertex;
 	float over = 1 / p.w;
-	v.flags = PVR_CMD_VERTEX;
+	v.flags = last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
 	v.x = o.middleX + p.x * over * o.scaleX;
 	v.y = o.middleY - p.y * over * o.scaleY;
 	v.z = o.flat ? o.flatDepth : over * o.layer;
 	v.u = p.u;
 	v.v = p.v;
-	v.argb = (o.solid ? 255u : Byte(p.colour[3])) << 24 | Byte(p.colour[0]) << 16 | Byte(p.colour[1]) << 8 | Byte(p.colour[2]);
-	v.oargb = o.addsNone ? 0 : Byte(p.added[0]) << 16 | Byte(p.added[1]) << 8 | Byte(p.added[2]);
-}
-void Emit(const Output & o, const Point & p, bool last) {
-	Command c;
-	Make(o, p, c.vertex);
-	if (last) c.vertex.flags = PVR_CMD_VERTEX_EOL;
-	o.list->push_back(c);
+	Paint(o, p.colour, p.added, v);
 }
 
 void Clipped(const Output & o, const Point * corners, int edges) {
@@ -234,22 +237,24 @@ void Clipped(const Output & o, const Point * corners, int edges) {
 	}
 }
 
-// Every shape as strips; a strip ends where a triangle leaves the picture, or shares no edge with the one before
+// Every shape as strips, of slots, before anything but the positions is known: only what is left in them is shaded, once for
+// all passes. A strip ends where a triangle leaves the picture, or shares no edge with the one before.
+enum { LAST = 1u << 31, CUT = 1u << 30, EDGES = 24, SLOT = (1u << EDGES) - 1 };   // CUT: a triangle to be cut at EDGES, its other two corners follow
 struct Strips {
-	const Output & o;
-	const std::vector<Point> & points;
-	const std::vector<int> & outside;
-	const Command * ready;   // the vertices as the chip takes them, but those a triangle is cut for
+	const float (*places)[4];
+	const BYTE * outside;
+	const Command * ready;   // x, y and z as the chip takes them, but of those a triangle is cut for
 	int edges;           // those a triangle must be cut at; behind the others it only is not drawn
 	int away;            // the sign of the area of those that face away; 0: both sides are drawn
+	std::vector<UINT> & out;
 	int open;            // vertices of the strip so far
 	int tail[3];         // the last three of them
 	int idle;            // of the last ones, those that only add triangles facing away
 
 	void Close() {
 		if (open) {
-			o.list->resize(o.list->size() - idle);
-			o.list->back().vertex.flags = PVR_CMD_VERTEX_EOL;
+			out.resize(out.size() - idle);
+			out.back() |= LAST;
 		}
 		open = idle = 0;
 	}
@@ -261,11 +266,11 @@ struct Strips {
 		};
 		return none(p.x, q.x, r.x) || none(p.y, q.y, r.y);
 	}
-	bool Away(const Point & p, const Point & q, const Point & r) const {
-		return (p.x * (q.y * r.w - r.y * q.w) - p.y * (q.x * r.w - r.x * q.w) + p.w * (q.x * r.y - r.x * q.y)) * away > 0;
+	bool Away(const float * p, const float * q, const float * r) const {
+		return (p[0] * (q[1] * r[3] - r[1] * q[3]) - p[1] * (q[0] * r[3] - r[0] * q[3]) + p[3] * (q[0] * r[1] - r[0] * q[1])) * away > 0;
 	}
 	void Add(int i) {
-		o.list->push_back(ready[i]);
+		out.push_back(i);
 		tail[0] = tail[1], tail[1] = tail[2], tail[2] = i;
 		open++;
 	}
@@ -280,24 +285,24 @@ struct Strips {
 		if (outside[a] & outside[b] & outside[c]) return;
 		if (odd) std::swap(a, b);
 		int cut = (outside[a] | outside[b] | outside[c]) & edges;
-		bool hidden = away && Away(points[a], points[b], points[c]);
+		bool hidden = away && Away(places[a], places[b], places[c]);
 		if (!hidden && !cut) hidden = Tiny(ready[a].vertex, ready[b].vertex, ready[c].vertex);
 		if (hidden && (!open || idle == 2)) return Close();
 		if (cut) {
 			Close();
 			if (hidden) return;
-			Point corners[3] = { points[a], points[b], points[c] };
-			return Clipped(o, corners, cut);
+			out.push_back(CUT | cut << EDGES | a), out.push_back(b), out.push_back(c);
+			return;
 		}
 		int t[3] = { a, b, c };
 		if (open) {
 			int rest = open & 1 ? Rest(t, tail[2], tail[1]) : Rest(t, tail[1], tail[2]);
 			// a lone triangle can still be turned, to end with the edge that is shared
 			for (int turn = 0; turn < 2 && rest < 0 && open == 3 && !idle; turn++) {
-				size_t last = o.list->size() - 3;
-				std::swap((*o.list)[last], (*o.list)[last + 1]);
-				std::swap((*o.list)[last + 1], (*o.list)[last + 2]);
-				std::rotate(tail, tail + 1, tail + 3);
+				UINT * last = &out[out.size() - 3], first = last[0];
+				last[0] = last[1], last[1] = last[2], last[2] = first;
+				int one = tail[0];
+				tail[0] = tail[1], tail[1] = tail[2], tail[2] = one;
 				rest = Rest(t, tail[2], tail[1]);
 			}
 			if (rest >= 0) {
@@ -343,11 +348,22 @@ pvr_depthcmp_mode_t Compare(DWORD function) {
 UINT TargetWidth() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->width : WIDTH; }
 UINT TargetHeight() { PvrTexture * t = s_target ? PvrTargetOf(s_target) : NULL; return t ? t->height : HEIGHT; }
 
+// What the passes of a batch share
+struct Shape {
+	std::vector<UINT> strips;        // as Strips makes them
+	std::vector<UINT> needed;        // the slots in them, in order
+	CommandArray ready;              // of every slot: its place, then what a pass paints it with
+	int edges;
+	float limits[4];
+} s_shape;
+
+float DepthBias() { return 1 + (int)g_renderStates[D3DRS_ZBIAS] * 2e-4f; }
+
 // Whether nothing but its texture makes any of it transparent
 bool Solid(const Batch & batch, const Pass & p) {
 	int from = p.opacity.vertex;         // and it draws: PassColours takes nothing else into it
-	for (UINT i = 0; i < batch.used; i++) {
-		const Shaded & v = batch.vertices[i];
+	for (UINT i : s_shape.needed) {
+		const Shaded & v = batch.shaded[i];
 		float alpha = from == 0 ? 1 : from == 1 ? v.diffuse[3] : from == 2 ? v.specular[3] : v.diffuse[from - 3];
 		if (alpha * p.opacity.factor < 0.99f) return false;
 	}
@@ -356,9 +372,6 @@ bool Solid(const Batch & batch, const Pass & p) {
 
 // shades: a second texture of which one row is used, and is only a shade for each angle to the light, taken at the vertices
 void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * shades, int shadeStage) {
-	static std::vector<Point> points;
-	static std::vector<int> outside;
-	static CommandArray ready;
 	const DWORD * rs = g_renderStates;
 	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0, shine = rs[D3DRS_SPECULARENABLE] != 0;
 	bool depth = rs[D3DRS_ZENABLE] != 0, tested = rs[D3DRS_ALPHATESTENABLE] && (rs[D3DRS_ALPHAREF] & 255) > 0;
@@ -413,24 +426,13 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	memset(&header, 0, sizeof header);
 	pvr_poly_compile(&header, &c);
 
-	float width = TargetWidth(), height = TargetHeight(), wide = g_vertexState.targetWidth, high = g_vertexState.targetHeight;
-	Output o = { &s_scene.list[list], width / 2, height / 2, width / 2, height / 2, s_scene.layer, !depth, 0, { -1, 1, -1, 1 }, false };
+	float width = TargetWidth(), height = TargetHeight();
+	Output o = { &s_scene.list[list], width / 2, height / 2, width / 2, height / 2, s_scene.layer, !depth };
 	// without a depth test it covers what came before, and is covered by what is drawn after the next clear
 	o.flatDepth = list == BLENDED ? s_scene.layer * 64 : s_scene.layer * 1e-6f;
-	if (!batch.transformed && (s_viewport.X || s_viewport.Y || s_viewport.Width < wide || s_viewport.Height < high)) {
-		o.limited = true;
-		o.limits[0] = s_viewport.X * 2 / wide - 1;
-		o.limits[1] = (s_viewport.X + s_viewport.Width) * 2 / wide - 1;
-		o.limits[2] = 1 - (s_viewport.Y + s_viewport.Height) * 2 / high;
-		o.limits[3] = 1 - s_viewport.Y * 2 / high;
-	}
-	float bias = 1 + (int)rs[D3DRS_ZBIAS] * 2e-4f;
-	o.layer *= bias;
+	o.layer *= DepthBias();
+	std::copy(s_shape.limits, s_shape.limits + 4, o.limits);
 
-	{
-	PROFILE(PROFILE_POINTS);
-	points.resize(batch.used);
-	outside.resize(batch.used);
 	float fogColour[3];
 	for (int k = 0; k < 3; k++)
 		fogColour[k] = p.blend == BLEND_MULTIPLY ? 1 : p.blend == BLEND_ADD ? 0 : (rs[D3DRS_FOGCOLOR] >> (16 - 8 * k) & 255) / 255.0f;
@@ -442,14 +444,10 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	const int colourFrom = plain ? 0 : p.colour.vertex, addedFrom = p.added.vertex, alphaFrom = p.opacity.vertex;
 	o.solid = solid;
 	o.addsNone = !shines && !fogged && !(p.added.factor[0] || p.added.factor[1] || p.added.factor[2]);
-	bool level = true;
 	float factor[3];
 	for (int k = 0; k < 3; k++) factor[k] = (plain ? 1 : p.colour.factor[k]) * p.scale;
-	for (UINT i = 0; i < batch.used; i++) {
-		const Shaded & v = batch.vertices[i];
-		Point & to = points[i];
-		to.x = v.position[0], to.y = v.position[1], to.z = v.position[2], to.w = v.position[3];
-		level &= to.w == batch.vertices[0].position[3];
+	struct Painted { float colour[4], added[3], u, v; };
+	auto painted = [&](const Shaded & v, Painted & to) __attribute__((always_inline)) {
 		const float * c = colourFrom == 1 ? v.diffuse : v.specular;
 		if (colourFrom) for (int k = 0; k < 3; k++) to.colour[k] = c[k] * factor[k];
 		else for (int k = 0; k < 3; k++) to.colour[k] = factor[k];
@@ -491,33 +489,17 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 		} else {
 			to.u = to.v = 0;
 		}
-	}
-	// with no perspective, or 2D placed by the game, the depth that the last perspective has there
-	if ((level || batch.transformed) && depth) {
-		for (Point & q : points) {
-			float z = q.z / q.w, over = (z - s_zScale) / s_zOffset;
-			float w = 1 / std::min(std::max(over, 1e-6f), 100.0f);
-			q.x *= w / q.w, q.y *= w / q.w, q.z = -w + 2 * w * (z > -1.0001f), q.w = w;
+	};
+	Command * ready = s_shape.ready.data;
+	{
+		PROFILE(PROFILE_POINTS);
+		for (UINT i : s_shape.needed) {
+			Painted a;
+			painted(batch.shaded[i], a);
+			pvr_vertex_t & v = ready[i].vertex;
+			v.u = a.u, v.v = a.v;
+			Paint(o, a.colour, a.added, v);
 		}
-	} else if (!level && !batch.transformed) {
-		const Point * low = &points[0], * far = low;
-		for (const Point & q : points) {
-			if (q.w < low->w) low = &q;
-			if (q.w > far->w) far = &q;
-		}
-		if (low->w > 0.01f && far->w > low->w * 1.5f) {
-			float a = 1 / low->w, b = 1 / far->w, za = low->z * a, zb = far->z * b;
-			s_zOffset = (za - zb) / (a - b);
-			s_zScale = za - s_zOffset * a;
-			if (!(s_zOffset < 0)) s_zOffset = -1, s_zScale = 1;
-		}
-	}
-	const int edges = o.limited ? 0x3F : 3;
-	ready.Room(batch.used);
-	for (UINT i = 0; i < batch.used; i++) {
-		outside[i] = Outside(o, points[i]);
-		if (!(outside[i] & edges)) Make(o, points[i], ready.data[i].vertex);
-	}
 	}
 	PROFILE(PROFILE_STRIPS);
 
@@ -530,8 +512,96 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 		s_scene.header[list] = header;
 	}
 
+	const std::vector<UINT> & strips = s_shape.strips;
+	for (size_t n = 0; n < strips.size(); n++) {
+		UINT i = strips[n];
+		if (!(i & CUT)) {
+			pvr_vertex_t & v = ready[i & SLOT].vertex;
+			v.flags = i & LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+			if (o.flat) v.z = o.flatDepth;
+			CommandList::Copy(o.list->Add(), ready[i & SLOT]);
+			continue;
+		}
+		Point corners[3];
+		for (int k = 0; k < 3; k++) {
+			UINT slot = strips[n + k] & SLOT;
+			Painted a;
+			painted(batch.shaded[slot], a);
+			Point & to = corners[k];
+			memcpy(&to.x, batch.places[slot], 16);
+			to.u = a.u, to.v = a.v;
+			memcpy(to.colour, a.colour, sizeof to.colour);
+			memcpy(to.added, a.added, sizeof to.added);
+		}
+		Clipped(o, corners, i >> EDGES & 0x3F);
+		n += 2;
+	}
+}
+
+// The batch's triangles, as they are in the picture; false if nothing of it is
+bool MakeShape(const Batch & batch) {
+	static std::vector<BYTE> outside;
+	const DWORD * rs = g_renderStates;
+	const bool depth = rs[D3DRS_ZENABLE] != 0;
+	const UINT used = batch.used;
+	float (*places)[4] = batch.places;
+	Shape & shape = s_shape;
+	{
+	PROFILE(PROFILE_POINTS);
+	float wide = g_vertexState.targetWidth, high = g_vertexState.targetHeight;
+	float * limits = shape.limits;
+	limits[0] = limits[2] = -1, limits[1] = limits[3] = 1;
+	shape.edges = 3;
+	if (!batch.transformed && (s_viewport.X || s_viewport.Y || s_viewport.Width < wide || s_viewport.Height < high)) {
+		shape.edges = 0x3F;
+		limits[0] = s_viewport.X * 2 / wide - 1;
+		limits[1] = (s_viewport.X + s_viewport.Width) * 2 / wide - 1;
+		limits[2] = 1 - (s_viewport.Y + s_viewport.Height) * 2 / high;
+		limits[3] = 1 - s_viewport.Y * 2 / high;
+	}
+	// with no perspective, or 2D placed by the game, the depth that the last perspective has there
+	UINT low = 0, far = 0;
+	bool level = true;
+	for (UINT i = 1; i < used; i++) {
+		level &= places[i][3] == places[0][3];
+		if (places[i][3] < places[low][3]) low = i;
+		if (places[i][3] > places[far][3]) far = i;
+	}
+	if ((level || batch.transformed) && depth) {
+		for (UINT i = 0; i < used; i++) {
+			float * q = places[i], z = q[2] / q[3], over = (z - s_zScale) / s_zOffset;
+			float w = 1 / std::min(std::max(over, 1e-6f), 100.0f);
+			q[0] *= w / q[3], q[1] *= w / q[3], q[2] = -w + 2 * w * (z > -1.0001f), q[3] = w;
+		}
+	} else if (!level && !batch.transformed) {
+		const float * p = places[low], * q = places[far];
+		if (p[3] > 0.01f && q[3] > p[3] * 1.5f) {
+			float a = 1 / p[3], b = 1 / q[3], za = p[2] * a, zb = q[2] * b;
+			s_zOffset = (za - zb) / (a - b);
+			s_zScale = za - s_zOffset * a;
+			if (!(s_zOffset < 0)) s_zOffset = -1, s_zScale = 1;
+		}
+	}
+	if (outside.size() < used) outside.resize(used);
+	shape.ready.Room(used);
+	const float middleX = TargetWidth() * 0.5f, middleY = TargetHeight() * 0.5f, layer = s_scene.layer * DepthBias();
+	Command * ready = shape.ready.data;
+	for (UINT i = 0; i < used; i++) {
+		const float * p = places[i];
+		outside[i] = Outside(limits, p);
+		if (outside[i] & shape.edges) continue;
+		float over = 1 / p[3];
+		pvr_vertex_t & v = ready[i].vertex;
+		v.x = middleX + p[0] * over * middleX;
+		v.y = middleY - p[1] * over * middleY;
+		v.z = over * layer;
+	}
+	}
+
+	PROFILE(PROFILE_STRIPS);
 	int away = rs[D3DRS_CULLMODE] == D3DCULL_NONE ? 0 : rs[D3DRS_CULLMODE] == D3DCULL_CW ? -1 : 1;
-	Strips strips = { o, points, outside, ready.data, o.limited ? 0x3F : 3, away, 0, { -1, -1, -1 }, 0 };
+	shape.strips.clear();
+	Strips strips = { places, outside.data(), shape.ready.data, shape.edges, away, shape.strips, 0, { -1, -1, -1 }, 0 };
 	const WORD * in = batch.indices;
 	auto at = [&](UINT i) { return (int)(in ? in[i] : i); };
 	UINT n = batch.count;
@@ -551,6 +621,11 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	}
 	strips.Close();
 	if (depth) s_scene.drawn = true;
+	std::fill(outside.begin(), outside.begin() + used, 0);
+	for (UINT i : shape.strips) outside[i & SLOT] = 1;
+	shape.needed.clear();
+	for (UINT i = 0; i < used; i++) if (outside[i]) shape.needed.push_back(i);
+	return !shape.needed.empty();
 }
 
 void Shot() {
@@ -575,8 +650,8 @@ void PvrTimes() {
 
 // Whether all of a batch lies on one row of a texture of 256
 bool OneRow(const Batch & batch, int stage) {
-	float v = batch.vertices[0].uv[stage][1];
-	for (UINT i = 1; i < batch.used; i++) if (fabsf(batch.vertices[i].uv[stage][1] - v) > 1 / 512.0f) return false;
+	float v = batch.shaded[s_shape.needed[0]].uv[stage][1];
+	for (UINT i : s_shape.needed) if (fabsf(batch.shaded[i].uv[stage][1] - v) > 1 / 512.0f) return false;
 	return true;
 }
 
@@ -588,6 +663,8 @@ void DrawBatch(const Batch & batch) {
 	const DWORD * rs = g_renderStates;
 	// what only marks the stencil is drawn as if it did not
 	if ((rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101)) return;   // shadows: not yet
+	if (!MakeShape(batch)) return;
+	ShadeBatch(batch, s_shape.needed.data(), s_shape.needed.size());
 	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0;
 	for (size_t n = 0; n < batch.passCount; n++) {
 		const Pass & p = batch.passes[n];
@@ -626,7 +703,7 @@ void RenderStart(UINT width, UINT height) {
 
 void RenderSwap(DWORD flags) {
 #ifdef __DREAMCAST__
-	static UINT draws, vertices;       // what the sums were after the last frame, as DrawTimes may begin them again
+	static UINT draws, vertices, shaded;       // what the sums were after the last frame, as DrawTimes may begin them again
 	UINT frameDraws = g_draws - draws, frameVertices = g_drawn - vertices;
 #endif
 	if (flags != 2) DrawTimes(), PvrTimes();
@@ -643,7 +720,7 @@ void RenderSwap(DWORD flags) {
 		PlatformEndFrame();
 	}
 #ifdef __DREAMCAST__
-	if (flags != 2) ProfilerFrame(frameDraws, frameVertices, s_sent), draws = g_draws, vertices = g_drawn, s_sent = 0;
+	if (flags != 2) ProfilerFrame(frameDraws, frameVertices, g_shaded - shaded, s_sent), shaded = g_shaded, draws = g_draws, vertices = g_drawn, s_sent = 0;
 #endif
 }
 
@@ -662,17 +739,18 @@ void RenderClear(DWORD flags, D3DCOLOR colour, float, DWORD) {
 			g_renderStates[D3DRS_CULLMODE] = D3DCULL_NONE;
 			g_renderStates[D3DRS_COLORWRITEENABLE] = 0x01010101;
 			Shaded corners[4] = {};
+			float places[4][4] = {};
 			for (int i = 0; i < 4; i++) {
 				float x = i & 1 ? s_viewport.X + s_viewport.Width : s_viewport.X, y = i & 2 ? s_viewport.Y + s_viewport.Height : s_viewport.Y;
-				corners[i].position[0] = x * 2 / g_vertexState.targetWidth - 1;
-				corners[i].position[1] = 1 - y * 2 / g_vertexState.targetHeight;
-				corners[i].position[3] = 1;
+				places[i][0] = x * 2 / g_vertexState.targetWidth - 1;
+				places[i][1] = 1 - y * 2 / g_vertexState.targetHeight;
+				places[i][3] = 1;
 				for (int k = 0; k < 3; k++) corners[i].diffuse[k] = (colour >> (16 - 8 * k) & 255) / 255.0f;
 				corners[i].diffuse[3] = 1;
 				corners[i].fog = 1;
 			}
 			Pass pass = { -1, SOURCE_COLOUR, SOURCE_COLOUR, BLEND_DRAW, 1, { 1, { 1, 1, 1 } }, {}, { 1, 1 } };
-			Batch batch = { corners, 4, D3DPT_TRIANGLESTRIP, 4, NULL, &pass, 1, true, true };
+			Batch batch = { places, corners, NULL, 4, D3DPT_TRIANGLESTRIP, 4, NULL, &pass, 1, true, true };
 			DrawBatch(batch);
 			memcpy(g_renderStates, states, sizeof states);
 		}

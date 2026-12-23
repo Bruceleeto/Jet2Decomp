@@ -55,7 +55,7 @@ const uint32_t WHITE = 0xFFFFFFFF, GREY = 0xFF9AA0B0, GREEN = 0xFF40E060, YELLOW
 volatile bool s_shown;
 bool s_ready;                            // there are numbers to show
 uint64_t s_sum[SECTIONS], s_total, s_most, s_chip;
-unsigned s_frames, s_draws, s_vertices, s_sent, s_mostHeap, s_videoAll;
+unsigned s_frames, s_draws, s_vertices, s_shaded, s_sent, s_mostHeap, s_videoAll;
 float s_ms[SECTIONS], s_history[HISTORY], s_waited[HISTORY], s_scale = 50;
 int s_at;
 
@@ -158,7 +158,8 @@ void LayOut(float frame, float most, float chip) {
 	Put(VALUES, true, GREY, "a frame");
 	s_y += LINE;
 	Row("draws", WHITE, s_draws / s_frames);
-	Row("vertices worked out", WHITE, s_vertices / s_frames);
+	Row("vertices placed", WHITE, s_vertices / s_frames);
+	Row("vertices shaded", WHITE, s_shaded / s_frames);
 	Row("vertices sent", WHITE, s_sent / s_frames);
 	unsigned sent = s_sent / s_frames * 32 / 1024;   // (the chip's own count of it is not kept with one buffer)
 	Title("PVR vertex buffer", 2048);
@@ -220,12 +221,12 @@ void Watch(uint32_t, void *) {
 void Reset() {
 	memset(s_sum, 0, sizeof s_sum);
 	s_total = s_most = s_chip = 0;
-	s_frames = s_draws = s_vertices = s_sent = 0;
+	s_frames = s_draws = s_vertices = s_shaded = s_sent = 0;
 }
 
 }  // namespace
 
-void ProfilerFrame(unsigned draws, unsigned vertices, unsigned sent) {
+void ProfilerFrame(unsigned draws, unsigned vertices, unsigned shaded, unsigned sent) {
 	static uint64_t started;
 	uint64_t now = timer_ns_gettime64();
 	if (g_profiling != s_shown || !g_profiling) {   // from here on, if at all
@@ -241,7 +242,7 @@ void ProfilerFrame(unsigned draws, unsigned vertices, unsigned sent) {
 	uint64_t took = now - started;
 	started = now;
 	s_total += took, s_most = std::max(s_most, took);
-	s_draws += draws, s_vertices += vertices, s_sent += sent;
+	s_draws += draws, s_vertices += vertices, s_shaded += shaded, s_sent += sent;
 	pvr_stats_t chip;
 	if (!pvr_get_stats(&chip)) s_chip += chip.rnd_last_time;
 	s_history[s_at] = took / 1e6f, s_waited[s_at] = (s_frame[PROFILE_WAIT] + s_frame[PROFILE_BLANK]) / 1e6f;
