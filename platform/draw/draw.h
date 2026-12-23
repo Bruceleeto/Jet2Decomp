@@ -71,6 +71,7 @@ struct Scenery {
 	size_t passCount;
 };
 bool DrawScenery(const Scenery & s);
+bool DrawsNothing();              // whether the states are of what the renderer leaves out, before anything is worked out for it
 
 UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX * clip, WORD * out);
 

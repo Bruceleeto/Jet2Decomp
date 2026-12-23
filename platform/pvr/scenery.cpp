@@ -275,8 +275,7 @@ bool DrawScenery(const Scenery & in) {
 	const Packed & mesh = *in.mesh;
 	const D3DMATRIX & clip = *in.clip;
 	const D3DVIEWPORT8 & view = g_vertexState.viewport;
-	if (!g_started) return true;
-	if ((rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101)) return true;   // as DrawBatch
+	if (!g_started || DrawsNothing()) return true;
 	if (view.X || view.Y || view.Width < g_vertexState.targetWidth || view.Height < g_vertexState.targetHeight
 			|| view.MinZ != 0 || view.MaxZ != 1 || in.passCount > 4 || mesh.stride > 32) return false;
 	float along = 0, steep = 0;

@@ -137,6 +137,7 @@ struct Code {
 struct VertexProgram {
 	VertexLayout layout;
 	Code all, place, rest;       // place: only what makes the position; rest: only what makes the others
+	Skin skin;
 	bool split;                  // whether those two are the less work, with most vertices needing no rest
 };
 
@@ -224,6 +225,175 @@ Code MakeCode(const std::vector<Op> & all, int position, int others) {
 	return code;
 }
 
+// ---- programs that only move vertices with bones ----
+
+// What a component of a register holds, as far as Skin goes
+enum Holds : uint8_t { UNWRITTEN, UNKNOWN, AN_INPUT, A_CONSTANT, AN_INDEX, A_SHARE, PLACE, PART_PLACE, TURNED, PART_TURNED, CLIP, LIGHT, SHADE, TINT, TERM };
+struct Value {
+	Holds holds;
+	uint8_t reg, component;          // the input or constant; of PLACE, TURNED and CLIP the component is the row
+	bool negative;
+	int8_t bone;                     // the index's component it was moved by; -1: a constant matrix; 2: two of them, by the weight
+	uint16_t by, plus;               // constants: of PLACE, along the normal; of CLIP, added
+	Skin::Term term;
+};
+struct Matcher {
+	Skin skin = {};
+	Value r[13][4] = {}, o[16][4] = {};
+	int address = -1, moved = NOT_MOVED;
+	enum { NOT_MOVED = -2 };
+	bool two = false;
+
+	uint16_t Constant(const Value & v) { return v.holds == A_CONSTANT && !v.negative ? v.reg * 4 + v.component : NO_CONSTANT; }
+	Value Read(const Source & s, int k) {
+		int from = s.swizzle[k];
+		Value v = { UNKNOWN };
+		if (s.kind == 1) v = r[s.index][from];
+		if (s.kind == 2) v.holds = AN_INPUT, v.reg = s.index, v.component = from;
+		if (s.kind == 3 && !s.relative) v.holds = A_CONSTANT, v.reg = s.index, v.component = from;
+		v.negative ^= s.negate != 0;
+		return v;
+	}
+	// Components 0 to n - 1 of an operand are those of one thing in order
+	bool Whole(const Source & s, int n, Value & v) {
+		v = Read(s, 0);
+		for (int k = 0; k < n; k++) {
+			Value w = Read(s, k);
+			if (w.holds != v.holds || w.reg != v.reg || w.component != k || w.negative || w.bone != v.bone || (w.by != v.by && k != 3)) return false;
+		}
+		return true;
+	}
+	bool Set(uint8_t & to, int value) { return to && to != value ? false : (to = value, true); }
+	// All that it makes is of the same bones
+	bool Same(int bone) { return moved != NOT_MOVED && moved != bone ? false : (moved = bone, true); }
+
+	Value Product(const Op & op, int n) {
+		Value none = { UNKNOWN }, a, v = { UNKNOWN };
+		if (!Whole(op.a, n, a) || op.b.kind != 3 || op.b.negate) return none;
+		for (int k = 0; k < n; k++) if (op.b.swizzle[k] != k) return none;
+		int c = op.b.index;
+		if (a.holds == AN_INPUT && c >= 100) {
+			// by a row of a matrix: a position is input 0, all else a normal
+			bool place = n == 4 && a.reg == 0;
+			if (!place && (n != 3 || !Set(skin.normal, a.reg))) return none;
+			if (!skin.bones) skin.bones = c, skin.still = !op.b.relative;
+			if (skin.still == (op.b.relative != 0) || c < skin.bones || c > skin.bones + 3 || (op.b.relative && address < 0)) return none;
+			v.holds = place ? PLACE : TURNED, v.component = c - skin.bones, v.bone = skin.still ? -1 : address, v.by = NO_CONSTANT;
+			return v;
+		}
+		if (op.b.relative) return none;
+		if (a.holds == PLACE && n == 4) {
+			if (!skin.camera) skin.camera = c, skin.grow = a.by;
+			if (c < skin.camera || c > skin.camera + 3 || a.by != skin.grow || !Same(a.bone)) return none;
+			v.holds = CLIP, v.component = c - skin.camera, v.plus = NO_CONSTANT;
+			return v;
+		}
+		if (a.holds == TURNED && n == 3) v.holds = LIGHT, v.reg = c, v.bone = a.bone;
+		return v;
+	}
+	Value Multiply(const Value & a, const Value & b, bool swapped = false) {
+		Value v = { UNKNOWN };
+		if (a.holds == AN_INPUT && Constant(b) != NO_CONSTANT && b.reg == 96) v.holds = AN_INDEX, v.reg = a.reg, v.component = a.component, v.by = Constant(b);
+		else if ((a.holds == PLACE || a.holds == TURNED) && !a.negative && b.holds == AN_INPUT && !b.negative && !b.component && Set(skin.weight, b.reg) && a.bone >= 0) {
+			v = a, v.holds = a.holds == PLACE ? PART_PLACE : PART_TURNED;
+		} else if (a.holds == A_CONSTANT && !a.negative && (b.holds == SHADE || (a.component == 3 && b.holds == A_CONSTANT && b.component == 1 && b.reg == 96))) {
+			v.holds = TINT, v.reg = a.reg, v.component = a.component;
+		} else if (!swapped) return Multiply(b, a, true);
+		return v;
+	}
+	Value Add(const Value & a, const Value & c, bool swapped = false) {
+		Value v = { UNKNOWN };
+		if (a.holds == A_CONSTANT && !a.negative && a.reg == 96 && a.component == 1 && c.holds == AN_INPUT && c.negative && !c.component) v.holds = A_SHARE, v.reg = c.reg;
+		else if (a.holds == AN_INPUT && !a.negative && Constant(c) != NO_CONSTANT) v.holds = TERM, v.term = { Skin::INPUT, a.reg, a.component, false, NO_CONSTANT, Constant(c) };
+		else if (a.holds == CLIP && a.component == 3 && Constant(c) != NO_CONSTANT) v = a, v.plus = Constant(c);
+		else if (!swapped) return Add(c, a, true);
+		return v;
+	}
+	Value MultiplyAdd(const Value & a, const Value & b, const Value & c) {
+		Value v = { UNKNOWN };
+		uint16_t by = Constant(b), plus = Constant(c);
+		if ((a.holds == PLACE || a.holds == TURNED) && !a.negative && b.holds == A_SHARE && !b.negative && b.reg == skin.weight && c.holds == (a.holds == PLACE ? PART_PLACE : PART_TURNED)
+				&& c.component == a.component && a.bone >= 0 && a.bone != c.bone && !c.negative) {
+			if (two && (skin.index[0] != c.bone || skin.index[1] != a.bone)) return v;
+			two = true, skin.index[0] = c.bone, skin.index[1] = a.bone;
+			v = a, v.bone = 2;
+		} else if (a.holds == TURNED && !a.negative && c.holds == PLACE && !c.negative && a.component == c.component && a.bone == c.bone && by != NO_CONSTANT) {
+			v = c, v.by = by;
+		} else if (a.holds == LIGHT && a.negative && by != NO_CONSTANT && by == plus && Set(skin.light, a.reg) && (!skin.half || skin.half == by) && Same(a.bone)) {
+			v.holds = SHADE, skin.half = by;
+		} else if ((a.holds == LIGHT || (a.holds == TURNED && a.component < 3)) && by != NO_CONSTANT && plus != NO_CONSTANT && Same(a.bone)) {
+			v.holds = TERM;
+			v.term = { (uint8_t)(a.holds == LIGHT ? Skin::LIGHT : Skin::NORMAL), a.reg, a.component, a.negative, by, plus };
+		}
+		return v;
+	}
+	void Run(const std::vector<Op> & ops) {
+		for (const Op & op : ops) {
+			bool viewport = false;
+			for (const Source * s : { &op.a, &op.b, &op.c }) viewport |= s->kind == 3 && !s->relative && (s->index == 58 || s->index == 59);
+			if (viewport) continue;      // the device's own, at the end
+			Value m[4], l[4];
+			for (int k = 0; k < 4; k++) m[k] = l[k] = { UNKNOWN };
+			for (int k = 0; k < 4; k++) {
+				if (op.mac == 1) m[k] = Read(op.a, k);
+				if (op.mac == 2) m[k] = Multiply(Read(op.a, k), Read(op.b, k));
+				if (op.mac == 3) m[k] = Add(Read(op.a, k), Read(op.c, k));
+				if (op.mac == 4) m[k] = MultiplyAdd(Read(op.a, k), Read(op.b, k), Read(op.c, k));
+				if (op.ilu == 1) l[k] = Read(op.c, k);
+			}
+			if (op.mac == 5 || op.mac == 7) m[0] = m[1] = m[2] = m[3] = Product(op, op.mac == 5 ? 3 : 4);
+			int next = address;
+			if (op.mac == 13) {
+				Value a = Read(op.a, 0);
+				next = -1;
+				if (a.holds == AN_INDEX && !a.negative && Set(skin.indices, a.reg) && (!skin.indexScale || skin.indexScale == a.by)) skin.indexScale = a.by, next = a.component;
+			}
+			for (int k = 0; k < 4; k++) {
+				int bit = 8 >> k;
+				if (op.macMask & bit) r[op.macTo][k] = m[k];
+				if (op.iluMask & bit) r[op.iluTo][k] = l[k];
+				if (op.outMask & bit) (op.out ? o[op.out] : r[12])[k] = op.outFromIlu ? l[k] : m[k];
+			}
+			address = next;
+		}
+	}
+	bool TermOf(const Value & v, const VertexLayout & layout, Skin::Term & to) {
+		to = {};
+		if (v.holds == TERM) to = v.term;
+		else if (v.holds == AN_INPUT && !v.negative) to = { Skin::INPUT, v.reg, v.component, false, NO_CONSTANT, NO_CONSTANT };
+		else return v.holds == UNWRITTEN;
+		const auto & slot = layout.slot[to.from];
+		return to.kind != Skin::INPUT || (layout.present >> to.from & 1 && !slot.stream && (slot.type & 15) == 2 && slot.type >> 4 > to.component);
+	}
+	Skin Find(const std::vector<Op> & ops, const VertexLayout & layout) {
+		skin.grow = NO_CONSTANT;
+		Run(ops);
+		auto is = [&](int reg, BYTE type) { return layout.present >> reg & 1 && !layout.slot[reg].stream && layout.slot[reg].type == type; };
+		const Value * clip = r[12], * colour = o[3], * fog = o[5];
+		if (!two) skin.weight = 0, skin.index[0] = moved < 0 ? 0 : moved;
+		skin.places = skin.bones && skin.camera && is(0, 0x32) && (!skin.normal || is(skin.normal, 0x32)) && (!skin.weight || is(skin.weight, 0x12))
+			&& (skin.still || (is(skin.indices, 0x44) && skin.indexScale));
+		for (int k = 0; k < 4; k++) skin.places &= clip[k].holds == CLIP && clip[k].component == k && !clip[k].negative;
+		skin.back = clip[3].plus;
+
+		skin.shades = skin.places;
+		for (int k = 0; k < 4; k++) {
+			skin.shades &= o[4][k].holds == UNWRITTEN && colour[k].holds == colour[0].holds && fog[k].holds == fog[0].holds;
+			if (colour[k].holds != UNWRITTEN) skin.shades &= (colour[k].holds == A_CONSTANT || colour[k].holds == TINT) && !colour[k].negative && colour[k].reg == colour[0].reg && colour[k].component == k;
+			if (fog[k].holds != UNWRITTEN) skin.shades &= fog[k].holds == PLACE && !fog[k].negative && fog[k].component == 2 && fog[k].bone == moved && fog[k].by == skin.grow;
+		}
+		skin.fogged = fog[0].holds != UNWRITTEN;
+		skin.colour = colour[0].holds == UNWRITTEN ? 0 : colour[0].reg;
+		if (colour[0].holds != TINT) skin.light = 0;
+		for (int t = 0; t < 4; t++) {
+			const Value * uv = o[9 + t];
+			skin.shades &= uv[2].holds == UNWRITTEN && uv[3].holds == UNWRITTEN && TermOf(uv[0], layout, skin.uv[t][0]) && TermOf(uv[1], layout, skin.uv[t][1]);
+		}
+		return skin;
+	}
+};
+
+
 }  // namespace
 
 VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
@@ -278,6 +448,8 @@ VertexProgram * MakeVertexProgram(const DWORD * token, const DWORD * code) {
 	program->place = MakeCode(ops, 15, 0);
 	program->rest = MakeCode(ops, 0, 15);
 	program->split = program->place.ops.size() + program->rest.ops.size() / 2 < program->all.ops.size();
+	program->skin = Matcher().Find(program->all.ops, program->layout);
+	program->skin.layout = &program->layout;
 	return program;
 }
 void FreeVertexProgram(VertexProgram * program) { delete program; }
@@ -777,11 +949,13 @@ void ClipMatrix(D3DMATRIX * all) {
 bool PlaceVertices(const Vertices & v, UINT count, float (*places)[4], Shaded * shaded) {
 	PROFILE(v.program ? PROFILE_PROGRAMS : PROFILE_FIXED);
 	if (!v.program) return PlaceFixed(v, count, places), false;
+	if (v.program->skin.places && PlaceSkin(v.program->skin, v, count, places)) return false;
 	if (v.program->split) return RunProgram(v.program->place, v, NULL, count, places, NULL), false;
 	return RunProgram(v.program->all, v, NULL, count, places, shaded), true;
 }
 void ShadeVertices(const Vertices & v, const UINT * slots, UINT count, Shaded * shaded) {
 	PROFILE(v.program ? PROFILE_PROGRAMS : PROFILE_FIXED);
+	if (v.program && v.program->skin.shades && ShadeSkin(v.program->skin, v, slots, count, shaded)) return;
 	if (v.program) RunProgram(v.program->rest, v, slots, count, NULL, shaded);
 	else ShadeFixed(v, slots, count, shaded);
 }

@@ -251,7 +251,7 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	static std::vector<Place> places;
 	static std::vector<WORD> own;
 	static std::vector<Pass> passes;
-	if (!count || Unwanted()) return;
+	if (!count || Unwanted() || DrawsNothing()) return;
 	PROFILE(PROFILE_DRAWS);
 	const VertexProgram * program = s_vertexShader & 1 ? s_handles[s_vertexShader >> 4 & 0xFFF].vertex : NULL;
 	bool transformed = !program && (s_vertexShader & 0xE) == 4;

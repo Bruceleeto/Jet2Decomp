@@ -625,12 +625,17 @@ bool OneRow(const Batch & batch, int stage) {
 
 }  // namespace
 
+// Shadows: not yet. What only marks the stencil is drawn as if it did not
+bool DrawsNothing() {
+	const DWORD * rs = g_renderStates;
+	return (rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101);
+}
+
 void DrawBatch(const Batch & batch) {
 	if (!g_started) return;
 	PROFILE(PROFILE_DRAWS);
 	const DWORD * rs = g_renderStates;
-	// what only marks the stencil is drawn as if it did not
-	if ((rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101)) return;   // shadows: not yet
+	if (DrawsNothing()) return;
 	if (!MakeShape(batch)) return;
 	ShadeBatch(batch, s_shape.needed.data(), s_shape.needed.size());
 	bool blended = rs[D3DRS_ALPHABLENDENABLE] != 0;

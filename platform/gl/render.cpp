@@ -464,5 +464,8 @@ void RenderTextureFreed(D3DTexture * texture) {
 D3DTexture * RenderConverted(const TextureDesc *) { return NULL; }
 
 bool DrawScenery(const Scenery &) { return false; }
+bool PlaceSkin(const Skin &, const Vertices &, UINT, float (*)[4]) { return false; }
+bool ShadeSkin(const Skin &, const Vertices &, const UINT *, UINT, Shaded *) { return false; }
+bool DrawsNothing() { return false; }
 const bool g_packVertices = false, g_targetsInMemory = true;
 const char * const g_discFolder = "game", * const g_cacheFolder = "cache";

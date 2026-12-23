@@ -57,6 +57,36 @@ bool PlaceVertices(const Vertices & vertices, UINT count, float (*places)[4], Sh
 /* The rest, of the slots listed, or of the first count (NULL) */
 void ShadeVertices(const Vertices & vertices, const UINT * slots, UINT count, Shaded * shaded);
 
+/* What most of the game's vertex programs come to: a vertex moved by a bone's matrix, then by the camera's, with colours and
+coordinates made of its normal. MakeVertexProgram finds that out, and a renderer may have its own way to do it
+(platform/pvr/skin.cpp). A constant is given as its number * 4 + the component. */
+enum { NO_CONSTANT = 0xFFFF };
+struct Skin {
+	enum { NOTHING, INPUT, NORMAL, LIGHT };
+	struct Term {                    /* what kind says, * by + plus */
+		uint8_t kind;            /* a component of an input, or of the moved normal, or that normal by a light's direction */
+		uint8_t from, component; /* the input, or the light's constant */
+		bool negative;
+		uint16_t by, plus;
+	};
+	const VertexLayout * layout;     /* the inputs are all in the first stream */
+	bool places, shades;             /* whether the position is made so, and whether the rest is */
+	bool still;                      /* one matrix for all, no bones */
+	uint8_t camera, bones;           /* the first of 4 constants each, a row of the matrix each */
+	uint8_t indices, index[2];       /* the input with the bones' numbers, and which of its components */
+	uint16_t indexScale;
+	uint8_t weight;                  /* the input with the first bone's share; 0: there is only one */
+	uint8_t normal;                  /* 0: not used */
+	uint16_t grow, back;             /* outlines: moved along the normal, and added to w */
+	bool fogged;                     /* the fog is the third component of the moved position */
+	uint8_t colour, light;           /* constants; 0: none */
+	uint16_t half;                   /* lit: the colour * (half - half * the normal by the light) */
+	Term uv[4][2];
+};
+/* Whether the renderer did it */
+bool PlaceSkin(const Skin & skin, const Vertices & vertices, UINT count, float (*places)[4]);
+bool ShadeSkin(const Skin & skin, const Vertices & vertices, const UINT * slots, UINT count, Shaded * shaded);
+
 /* pack.cpp: those listed of a packed mesh, whole or only their positions; returns a vertex's bytes */
 UINT UnpackSome(const void * packed, const UINT * list, UINT count, void * vertices);
 void UnpackPlaces(const void * packed, const UINT * list, UINT count, float (*places)[4]);
