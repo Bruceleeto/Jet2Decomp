@@ -48,7 +48,14 @@ PLATFORM   := $(wildcard platform/xbox/*.cpp platform/$(RENDERER)/*.cpp) $(if $(
 ifdef DREAMCAST
 PLATFORM   := $(filter-out platform/draw/input.cpp platform/pvr/window.cpp,$(PLATFORM)) $(wildcard platform/dreamcast/*.cpp)
 endif
-PLATFORM_O := $(call obj,$(PLATFORM))
+# The SH4's matrix instructions, and in C on Linux: git submodule update --init
+ifeq ($(RENDERER),pvr)
+$(if $(wildcard external/sh4zam/include),,$(error external/sh4zam is empty: git submodule update --init))
+# without NDEBUG it checks the FPU's mode at every call
+SH4ZAM_FLAGS := -DNDEBUG -isystem external/sh4zam/include
+SH4ZAM     := $(if $(DREAMCAST),,external/sh4zam/source/sw/shz_xmtrx_sw.c)
+endif
+PLATFORM_O := $(call obj,$(PLATFORM) $(SH4ZAM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)
 TARGET     := $(BUILD)/jsrf$(if $(filter-out gl,$(RENDERER)),-$(RENDERER),$(if $(filter null,$(SOUND)),-silent))
 LIBS       := $(if $(filter gl,$(RENDERER)),-lGL) $(if $(filter gl pvr sdl,$(RENDERER) $(SOUND)),-lSDL2) -lm -lpthread
@@ -76,7 +83,8 @@ CXXFLAGS = $(FLAGS) -std=gnu++98 -fpermissive $(FAST)
 # Files are read straight into structures, whose packing was /Zp4 in the game and /Zp8 elsewhere.
 $(GAME_O) $(BUILD)/platform/merged.cpp.o: PACK := -fpack-struct=4
 # These include the system's headers, whose structures are not aligned the way Microsoft's are.
-$(PLATFORM_O): PACK := $(if $(DREAMCAST),,-mno-align-double -mno-ms-bitfields) -std=gnu++17 $(if $(HEAP),-DHEAP) $(GPU_PVR_CFLAGS)
+$(PLATFORM_O): PACK := $(if $(DREAMCAST),,-mno-align-double -mno-ms-bitfields) -std=gnu++17 $(if $(HEAP),-DHEAP) $(SH4ZAM_FLAGS) $(GPU_PVR_CFLAGS)
+$(BUILD)/external/sh4zam/source/sw/shz_xmtrx_sw.c.o: PACK := -mno-align-double -mno-ms-bitfields -std=gnu17 -Iexternal/sh4zam/include
 $(BUILD)/platform/heap/kos.c.o: PACK := -mno-align-double -mno-ms-bitfields -Iplatform/heap
 
 # Every vertex and every sample goes through these on the CPU.

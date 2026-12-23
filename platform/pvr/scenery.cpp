@@ -3,43 +3,14 @@
 // the vertices that are sent get their coordinates and shade.
 #include <math.h>
 #include <string.h>
-#ifdef __DREAMCAST__
-#include <dc/matrix.h>
-#endif
+#include <sh4zam/shz_scalar.h>
+#include <sh4zam/shz_xmtrx.h>
 #include "../profile.h"
 #include "scene.h"
 
 using namespace pvr;
 
 namespace {
-
-#ifdef __DREAMCAST__
-inline void LoadMatrix(const float (*m)[4]) { mat_load((const matrix_t *)m); }
-inline void Transformed(const float (*)[4], float & x, float & y, float & z, float & w) {
-	register float a __asm__("fr0") = x, b __asm__("fr1") = y, c __asm__("fr2") = z, d __asm__("fr3");
-	__asm__("fldi1 fr3\n\tftrv xmtrx, fv0" : "+f"(a), "+f"(b), "+f"(c), "=f"(d));
-	x = a, y = b, z = c, w = d;
-}
-inline float Over(float w) {          // 1 / w, of one above 0
-	w *= w;
-	__asm__("fsrra %0" : "+f"(w));
-	return w;
-}
-// a vertex's cache line without reading what was there: all of it is written
-inline void Fresh(void * line) {
-	register int zero __asm__("r0") = 0;
-	__asm__ volatile("movca.l %1, @%0" : : "r"(line), "z"(zero) : "memory");
-}
-#else
-inline void LoadMatrix(const float (*)[4]) {}
-inline void Transformed(const float (*m)[4], float & x, float & y, float & z, float & w) {
-	float v[4];
-	for (int k = 0; k < 4; k++) v[k] = x * m[0][k] + y * m[1][k] + z * m[2][k] + m[3][k];
-	x = v[0], y = v[1], z = v[2], w = v[3];
-}
-inline float Over(float w) { return 1 / w; }
-inline void Fresh(void *) {}
-#endif
 
 // A row of a texture of shades times a pass's colour, made as it is needed
 struct ShadeRow {
@@ -87,7 +58,7 @@ struct SceneryPass {
 	DWORD argb, oargb;
 };
 struct SceneryDraw {
-	alignas(32) float m[4][4];        // grid to: x and y of the picture times w, 2z, w
+	shz_mat4x4_t m;                   // grid to: x and y of the picture times w, 2z, w
 	const BYTE * vertices;
 	UINT stride;
 	float width, height, layer;
@@ -109,8 +80,8 @@ enum { NOT_YET = 0xFF, STRIP_LAST = 0x8000, STRIP_CUT = 0x4000, STRIP_EDGES = 8 
 
 template <bool INSIDE_ALL> inline void PlaceOne(const SceneryDraw & s, const BYTE * vertices, UINT i) {
 	const uint16_t * from = (const uint16_t *)(vertices + i * s.stride);
-	float x = (int)from[0], y = (int)from[1], z = (int)from[2], w;
-	Transformed(s.m, x, y, z, w);
+	shz_vec4_t at = shz_xmtrx_transform_vec4(shz_vec4_init((int)from[0], (int)from[1], (int)from[2], 1));
+	float x = at.x, y = at.y, z = at.z, w = at.w;
 	int edges = 0;
 	if (!INSIDE_ALL) {
 		edges = (z < 0) | (w < 1e-4f) << 1 | (x < 0) << 2 | (x > s.width * w) << 3 | (y > s.height * w) << 4 | (y < 0) << 5;
@@ -119,15 +90,15 @@ template <bool INSIDE_ALL> inline void PlaceOne(const SceneryDraw & s, const BYT
 	} else {
 		s_edges[i] = 0;
 	}
-	float over = Over(w);
+	float over = shz_invf_fsrra(w);
 	Placed & to = s_placed[i];
 	to.x = x * over, to.y = y * over, to.z = over * s.layer;
 }
 
 Point CornerOf(const SceneryDraw & s, const BYTE * vertices, UINT i) {
 	const uint16_t * from = (const uint16_t *)(vertices + i * s.stride);
-	float x = (int)from[0], y = (int)from[1], z = (int)from[2], w;
-	Transformed(s.m, x, y, z, w);
+	shz_vec4_t at = shz_xmtrx_transform_vec4(shz_vec4_init((int)from[0], (int)from[1], (int)from[2], 1));
+	float x = at.x, y = at.y, z = at.z, w = at.w;
 	Point p = { x * 2 / s.width - w, w - y * 2 / s.height, z - w, w };
 	return p;
 }
@@ -237,7 +208,6 @@ template <bool SHADED> void SendBlock(SceneryDraw & s, const SceneryPass & p, co
 		const Placed & at = s_placed[i & 255];
 		const uint16_t * from = (const uint16_t *)(vertices + (i & 255) * stride);
 		pvr_vertex_t & to = list.Add().vertex;
-		Fresh(&to);
 		to.flags = i & STRIP_LAST ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
 		to.x = at.x, to.y = at.y, to.z = at.z;
 		to.u = u.Of(from), to.v = v.Of(from);
@@ -330,7 +300,7 @@ bool DrawScenery(const Scenery & in) {
 			if (i < 3) c[k] = clip.m[i][k] * mesh.step[i];
 			else c[k] = clip.m[3][k] + clip.m[0][k] * mesh.origin[0] + clip.m[1][k] * mesh.origin[1] + clip.m[2][k] * mesh.origin[2];
 		}
-		s.m[i][0] = (c[3] + c[0]) * s.width * 0.5f, s.m[i][1] = (c[3] - c[1]) * s.height * 0.5f, s.m[i][2] = 2 * c[2], s.m[i][3] = c[3];
+		s.m.elem2D[i][0] = (c[3] + c[0]) * s.width * 0.5f, s.m.elem2D[i][1] = (c[3] - c[1]) * s.height * 0.5f, s.m.elem2D[i][2] = 2 * c[2], s.m.elem2D[i][3] = c[3];
 	}
 
 	// where each coordinate is in a packed vertex
@@ -387,7 +357,7 @@ bool DrawScenery(const Scenery & in) {
 		for (Coordinate * c : { &s.shadeU, &s.shadeV }) c->where = c->where * 256 - 0.5f, c->step *= 256;
 		s.addressU = t[D3DTSS_ADDRESSU], s.addressV = t[D3DTSS_ADDRESSV];
 	}
-	LoadMatrix(s.m);
+	shz_xmtrx_load_4x4(&s.m);
 	EachInView(in.indices, in.first, in.count, in.mesh, clip, DrawSceneryBlock);
 	g_scene.drawn = true;
 	g_drawn += s.placed, g_shaded += s.shaded;
