@@ -81,9 +81,10 @@ $(BUILD)/platform/heap/kos.c.o: PACK := -mno-align-double -mno-ms-bitfields -Ipl
 
 # Every vertex and every sample goes through these on the CPU.
 $(BUILD)/platform/draw/%.o $(BUILD)/platform/gl/%.o $(BUILD)/platform/pvr/%.o $(BUILD)/platform/sound/%.o: OPT := -O3 $(if $(DREAMCAST),,-msse2)
-# On the SH4: multiply and add in one, 1/sqrt by its instruction, sqrtf without errno, and short copies not made into calls
+# On the SH4: multiply and add in one, 1/sqrt by its instruction, sqrtf without errno, and short copies not made into calls. (With -fno-finite-math-only every
+# comparison would call __unordsf2.)
 ifdef DREAMCAST
-$(BUILD)/platform/draw/%.o $(BUILD)/platform/pvr/%.o: FAST := -ffast-math -fno-finite-math-only -ffp-contract=fast -fno-tree-loop-distribute-patterns
+$(BUILD)/platform/draw/%.o $(BUILD)/platform/pvr/%.o: FAST := -ffast-math -ffp-contract=fast -fno-tree-loop-distribute-patterns
 endif
 
 .PHONY: all objects dreamcast disc check report clean
