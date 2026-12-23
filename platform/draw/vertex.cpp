@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <vector>
 #include "../../src/MUSASHI/Renderer.hpp"
+#include "../profile.h"
 
 VertexState g_vertexState;
 
@@ -589,6 +590,7 @@ void ClipMatrix(D3DMATRIX * all) {
 
 void ShadeVertices(const VertexProgram * program, const VertexLayout * layout, bool transformed,
                    const VertexStream * streams, UINT first, UINT count, UINT stages, Shaded * out) {
+	PROFILE(program ? PROFILE_PROGRAMS : PROFILE_FIXED);
 	if (program) RunProgram(*program, streams, first, count, stages, out);
 	else RunFixed(*layout, transformed, streams, first, count, stages, out);
 }

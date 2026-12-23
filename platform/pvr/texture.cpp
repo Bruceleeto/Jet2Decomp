@@ -1,4 +1,5 @@
 #include "texture.h"
+#include "../profile.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -128,6 +129,7 @@ void Store(const std::vector<DWORD> & texels, UINT width, UINT height, int forma
 }
 
 void Upload(const D3DTexture * source, PvrTexture & t) {
+	PROFILE(PROFILE_TEXTURES);
 	std::vector<DWORD> texels;
 	UINT width, height;
 	Layout layout(source);
@@ -250,6 +252,7 @@ void RenderTextureFreed(D3DTexture * texture) {
 }
 
 D3DTexture * RenderConverted(const TextureDesc * desc) {
+	PROFILE(PROFILE_TEXTURES);
 	const ConvertedTexture * from = (const ConvertedTexture *)desc->data;
 	D3DTexture * texture = PlatformEmptyTexture(desc->width, desc->width);
 	Locked locked;

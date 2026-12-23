@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <vector>
 #include "../platform.h"
+#include "../profile.h"
 
 D3DTexture * g_bound[4];
 UINT g_draws, g_drawn;
@@ -219,6 +220,7 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	static std::vector<WORD> own;
 	static std::vector<Pass> passes;
 	if (!count) return;
+	PROFILE(PROFILE_DRAWS);
 	const VertexProgram * program = s_vertexShader & 1 ? s_handles[s_vertexShader >> 4 & 0xFFF].vertex : NULL;
 	bool transformed = !program && (s_vertexShader & 0xE) == 4;
 
@@ -245,6 +247,7 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	static std::vector<BYTE> whole;
 	VertexStream unpacked = streams[0];
 	if (!unpacked.stride) {
+		PROFILE(PROFILE_UNPACK);
 		unpacked.stride = RenderUnpack(streams[0].data, 0, 0, NULL);
 		if (whole.size() < used * unpacked.stride) whole.resize(used * unpacked.stride);
 		RenderUnpack(streams[0].data, low, used, whole.data());
@@ -359,6 +362,7 @@ void RenderDrawStream(D3DPRIMITIVETYPE type, UINT count, const WORD * indices) {
 
 // A piece at a time, for less memory: a vertex takes nine times as much on its way as in its mesh
 void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, UINT first) {
+	PROFILE(PROFILE_UNPACK);
 	enum { PIECE = 3072 };               // indices: even, for strips, and of whole triangles
 	static WORD seen[PIECE * 2 + 8], order[PIECE * 2 + 8];
 	static std::vector<BYTE> whole;

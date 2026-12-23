@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <vector>
 #include "../platform.h"
+#include "../profile.h"
 #include "../draw/draw.h"
 #include "../texture.h"
 #include "texture.h"
@@ -69,6 +70,7 @@ Scene s_scene;
 D3DTexture * s_target;               // NULL: the screen
 D3DVIEWPORT8 & s_viewport = g_vertexState.viewport;
 UINT s_mostBytes, s_dropped;         // of vertices in a frame
+UINT s_sent;                         // vertices, since the last frame
 float s_zScale = 1, s_zOffset = -1;  // z/w = scale + offset/w of the last perspective drawn
 
 const float LAYER = 1 << 20;
@@ -96,7 +98,11 @@ void FinishScene() {
 	s_mostBytes = std::max(s_mostBytes, bytes);
 	DWORD b = s_scene.background;
 	pvr_set_bg_color((b >> 16 & 255) / 255.0f, (b >> 8 & 255) / 255.0f, (b & 255) / 255.0f);
-	pvr_wait_ready();
+	{
+		PROFILE(PROFILE_WAIT);
+		pvr_wait_ready();
+	}
+	PROFILE(PROFILE_SUBMIT);
 	if (s_target) {
 		PvrTexture * t = PvrTargetOf(s_target);
 		if (!t || pvr_scene_begin_rtt(t->memory, t->width, t->height, t->width)) return NewScene();
@@ -104,12 +110,21 @@ void FinishScene() {
 		pvr_scene_begin();
 	}
 	UINT room = VERTEX_BUFFER - 4096;
+	bool profiler = false;
+#ifdef __DREAMCAST__
+	profiler = g_profiling && !s_target;
+	if (profiler) room -= PROFILER_BYTES;
+#endif
 	for (int i = 0; i < LISTS; i++) {
 		size_t bytes = s_scene.list[i].size() * sizeof(Command);
 		if (bytes > room) s_dropped += bytes - room, bytes = Fitting(s_scene.list[i], room);
-		if (!bytes) continue;
+		s_sent += bytes / sizeof(Command);
+		if (!bytes && !(profiler && i == BLENDED)) continue;
 		pvr_list_begin(s_lists[i]);
 		s_scene.list[i].Submit(bytes / sizeof(Command));
+#ifdef __DREAMCAST__
+		if (profiler && i == BLENDED) ProfilerDraw();
+#endif
 		pvr_list_finish();
 		room -= bytes;
 	}
@@ -397,6 +412,8 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 	float bias = 1 + (int)rs[D3DRS_ZBIAS] * 2e-4f;
 	o.layer *= bias;
 
+	{
+	PROFILE(PROFILE_POINTS);
 	points.resize(batch.used);
 	outside.resize(batch.used);
 	float fogColour[3];
@@ -464,6 +481,8 @@ void DrawPass(const Batch & batch, const Pass & p, bool later, const DWORD * sha
 		}
 	}
 	for (UINT i = 0; i < batch.used; i++) outside[i] = Outside(o, points[i]);
+	}
+	PROFILE(PROFILE_STRIPS);
 
 	if (memcmp(&header, &s_scene.header[list], sizeof header)) {
 		// one that nothing was drawn with is not needed
@@ -528,6 +547,7 @@ bool OneRow(const Batch & batch, int stage) {
 
 void DrawBatch(const Batch & batch) {
 	if (!s_started) return;
+	PROFILE(PROFILE_DRAWS);
 	const DWORD * rs = g_renderStates;
 	// what only marks the stencil is drawn as if it did not
 	if ((rs[D3DRS_STENCILENABLE] && rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS) || !(rs[D3DRS_COLORWRITEENABLE] & 0x00010101)) return;   // shadows: not yet
@@ -556,6 +576,9 @@ void RenderStart(UINT width, UINT height) {
 	pvr_set_zclip(0);
 	PVR_SET(PT_ALPHA_REF, 0x80);
 	InputStart();
+#ifdef __DREAMCAST__
+	ProfilerStart();
+#endif
 	PvrStart();
 	s_started = true;
 	g_vertexState.targetWidth = width;
@@ -565,6 +588,10 @@ void RenderStart(UINT width, UINT height) {
 }
 
 void RenderSwap(DWORD flags) {
+#ifdef __DREAMCAST__
+	static UINT draws, vertices;       // what the sums were after the last frame, as DrawTimes may begin them again
+	UINT frameDraws = g_draws - draws, frameVertices = g_drawn - vertices;
+#endif
 	if (flags != 2) DrawTimes(), PvrTimes();
 	if (flags != 4) {
 		D3DTexture * target = s_target;
@@ -574,7 +601,13 @@ void RenderSwap(DWORD flags) {
 		InputRead();
 		if (target) RenderSetTarget(target);
 	}
-	if (flags != 2) PlatformEndFrame();
+	if (flags != 2) {
+		PROFILE(PROFILE_BLANK);
+		PlatformEndFrame();
+	}
+#ifdef __DREAMCAST__
+	if (flags != 2) ProfilerFrame(frameDraws, frameVertices, s_sent), draws = g_draws, vertices = g_drawn, s_sent = 0;
+#endif
 }
 
 void RenderClear(DWORD flags, D3DCOLOR colour, float, DWORD) {
