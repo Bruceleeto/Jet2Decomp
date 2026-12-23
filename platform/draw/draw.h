@@ -47,6 +47,8 @@ UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vert
 
 extern D3DTexture * g_bound[4];
 extern UINT g_draws, g_drawn;    // since the last frame, vertices the second
+extern UINT g_triangles;         // and the triangles, ever
+void DrawBudget();               // at the end of a frame (pack.cpp)
 extern UINT g_shaded;            // those of them that more than the position was made of, ever
 
 // The slots listed, or the first count (NULL). A vertex that no triangle needs costs only its position.

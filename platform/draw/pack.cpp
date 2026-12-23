@@ -4,6 +4,7 @@
 // shades it is: a coordinate that is the same in all of the mesh is kept once.
 //   position 6 bytes, normal 4 (octahedral), colours 4 each, texture coordinates 2 for each that differs
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #include <algorithm>
 #include "draw.h"
@@ -236,25 +237,64 @@ void RenderUnpackIndices(const void * packed, UINT first, UINT count, WORD * out
 	}
 }
 
+// JSRF_TRIS=20000, a test: about that many triangles a frame. The blocks of scenery whose triangles are the smallest in the
+// picture are not drawn: which size is too small follows from how many the last frame had of each.
+namespace {
+UINT s_most;                       // 0: all
+enum { SIZES = 96 };               // four to a doubling
+UINT s_ofSize[SIZES], s_blocksKept;
+int s_least;
+int SizeOf(float area) { return area > 0 ? std::min(std::max((int)(log2f(area) * 4) + SIZES - 1, 0), SIZES - 1) : 0; }
+}
+void DrawBudget() {
+	static UINT before;
+	UINT drawn = g_triangles - before;
+	before = g_triangles;
+	static const char * setting = getenv("JSRF_TRIS");
+	s_most = setting ? atoi(setting) : 0;
+	if (!s_most) return;
+	UINT others = drawn - std::min(drawn, s_blocksKept), sum = 0;
+	int least = SIZES;
+	while (least > 0 && others + sum + s_ofSize[least - 1] <= s_most) sum += s_ofSize[--least];
+	s_least = std::min(least, SIZES - 1);         // those that fill the picture always are
+	memset(s_ofSize, 0, sizeof s_ofSize);
+	s_blocksKept = 0;
+}
+
 // Those of the triangles in view, of `count` indices from `first` on; clip: from the mesh to the picture, NULL to keep all
 UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX * clip, WORD * out) {
 	const Packed & p = *(const Packed *)vertices;
 	bool strip = ((const Blocks *)packed)->strip;
 	UINT end = first + count - (strip ? 2 : 0), made = 0;   // of the indices that begin a triangle
-	auto outside = [&](const Block & b) {
+	auto outside = [&](const Block & b, UINT from) {
 		UINT all = 63;
-		for (int corner = 0; corner < 8 && all; corner++) {
+		float low[2] = { 1e30f, 1e30f }, high[2] = { -1e30f, -1e30f }, near = 1e30f, far = -1e30f;
+		for (int corner = 0; corner < 8 && (all || s_most); corner++) {
 			float v[3], c[4];
 			for (int k = 0; k < 3; k++) v[k] = p.origin[k] + ((corner >> k & 1 ? b.high[k] + 1 : b.low[k]) << 8) * p.step[k];
 			for (int k = 0; k < 4; k++) c[k] = v[0] * clip->m[0][k] + v[1] * clip->m[1][k] + v[2] * clip->m[2][k] + clip->m[3][k];
 			all &= (c[0] < -c[3]) | (c[0] > c[3]) << 1 | (c[1] < -c[3]) << 2 | (c[1] > c[3]) << 3 | (c[2] < 0) << 4 | (c[2] > c[3]) << 5;
+			if (!s_most) continue;
+			for (int k = 0; k < 2; k++) low[k] = std::min(low[k], c[k]), high[k] = std::max(high[k], c[k]);
+			near = std::min(near, c[3]), far = std::max(far, c[3]);
 		}
-		return all != 0;
+		if (all || !s_most) return all != 0;
+		UINT triangles = ((&b)[1].first - b.first) / (strip ? 1 : 3);
+		int size = SIZES - 1;
+		if (near > 0 && far > near && triangles) {
+			float x = (high[0] - low[0]) / near, y = (high[1] - low[1]) / near;
+			size = SizeOf((x * x + y * y) / triangles);
+		}
+		UINT here = (std::min((UINT)(&b)[1].first, end) - from) / (strip ? 1 : 3);   // a draw may be of only some of them
+		s_ofSize[size] += here;
+		if (size < s_least) return true;
+		s_blocksKept += here;
+		return false;
 	};
 	const Block * b = Holding(packed, first);
 	for (UINT i = first; i < end;) {
 		UINT from = i;
-		while (i < end && !(clip && outside(*b))) i = std::min((UINT)b[1].first, end), b++;
+		while (i < end && !(clip && outside(*b, i))) i = std::min((UINT)b[1].first, end), b++;
 		if (i > from) {
 			if (!strip) {
 				RenderUnpackIndices(packed, from, i - from, out + made);

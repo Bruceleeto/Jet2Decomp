@@ -703,7 +703,7 @@ void RenderStart(UINT width, UINT height) {
 
 void RenderSwap(DWORD flags) {
 #ifdef __DREAMCAST__
-	static UINT draws, vertices, shaded;       // what the sums were after the last frame, as DrawTimes may begin them again
+	static UINT draws, triangles, vertices, shaded;       // what the sums were after the last frame, as DrawTimes may begin them again
 	UINT frameDraws = g_draws - draws, frameVertices = g_drawn - vertices;
 #endif
 	if (flags != 2) DrawTimes(), PvrTimes();
@@ -720,7 +720,7 @@ void RenderSwap(DWORD flags) {
 		PlatformEndFrame();
 	}
 #ifdef __DREAMCAST__
-	if (flags != 2) ProfilerFrame(frameDraws, frameVertices, g_shaded - shaded, s_sent), shaded = g_shaded, draws = g_draws, vertices = g_drawn, s_sent = 0;
+	if (flags != 2) ProfilerFrame(frameDraws, g_triangles - triangles, frameVertices, g_shaded - shaded, s_sent), shaded = g_shaded, triangles = g_triangles, draws = g_draws, vertices = g_drawn, s_sent = 0;
 #endif
 }
 

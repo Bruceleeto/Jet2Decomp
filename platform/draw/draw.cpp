@@ -11,6 +11,7 @@
 #include "../profile.h"
 
 D3DTexture * g_bound[4];
+UINT g_triangles;
 UINT g_draws, g_drawn, g_shaded;
 
 namespace {
@@ -237,6 +238,7 @@ void Draw(D3DPRIMITIVETYPE type, UINT count, const VertexStream * streams, const
 	UINT used = high - low + 1;
 	g_draws++;
 	g_drawn += used;
+	g_triangles += type == D3DPT_TRIANGLELIST ? count / 3 : type == D3DPT_QUADLIST ? count / 2 : type >= D3DPT_TRIANGLESTRIP ? count - std::min(count, 2u) : 0;
 	const DWORD * rs = g_renderStates;
 	bool sprites = type == D3DPT_POINTLIST && rs[D3DRS_POINTSPRITEENABLE];
 	passes.clear();
@@ -391,6 +393,7 @@ void RenderDrawPacked(D3DPRIMITIVETYPE type, UINT total, const void * indices, U
 }
 
 void DrawTimes() {
+	DrawBudget();
 	static const bool times = getenv("JSRF_TIMES") != NULL;
 	static double last, since, work;
 	static UINT frames;

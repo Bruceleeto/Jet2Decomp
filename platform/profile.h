@@ -30,7 +30,7 @@ struct ProfileScope {
 #define PROFILE(section) ProfileScope PROFILE_NAME(profile, __LINE__)(section)
 void ProfilerStart();                    // once the chip is started, before the textures
 void ProfilerDraw();                     // the last in the open translucent list
-void ProfilerFrame(unsigned draws, unsigned vertices, unsigned shaded, unsigned sent);   // since the last one
+void ProfilerFrame(unsigned draws, unsigned triangles, unsigned vertices, unsigned shaded, unsigned sent);   // since the last one
 enum { PROFILER_BYTES = 192 * 1024 };    // of vertices, at most, while it is shown
 #else
 #define PROFILE(section) ((void)0)
