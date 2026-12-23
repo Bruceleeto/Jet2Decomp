@@ -6,6 +6,8 @@
 #include <xtl.h>
 #include "../platform.h"
 
+const bool g_soundReadsSamples = false;
+
 namespace {
 struct Buffer {
 	LONG references;

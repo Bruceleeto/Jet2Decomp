@@ -625,6 +625,7 @@ HRESULT __stdcall CSoundBuffer::SetCurrentBlock(UINT index) {
 // (a stream each) into one memory buffer, and the rest makes an empty buffer from the
 // description (0x2 the DirectSound flags, 0x400 the size, 0x800 the format). The buffer is
 // released again when a step after its creation fails.
+extern const bool g_soundReadsSamples;   // platform/platform.h
 HRESULT __stdcall CSoundBuffer::CreateBuffer() {
 	HRESULT hr;
 	if ((this->creation.flags & 0x2000) != 0) {
@@ -790,10 +791,10 @@ HRESULT __stdcall CSoundBuffer::CreateBuffer() {
 			SoundBlockVector::iterator first = this->blocks.begin();
 			this->queuePosition = 0;
 			UINT chunk = (first->format->nAvgBytesPerSec / (first->format->nBlockAlign * 30)) * first->format->nBlockAlign;
-			this->bufferData = HeapAlloc(GetProcessHeap(), 0, total);
+			this->bufferData = g_soundReadsSamples ? HeapAlloc(GetProcessHeap(), 0, total) : NULL;   // Port: no samples for a silent build
 			this->bufferBytes = total;
 			BYTE * dest = (BYTE *)this->bufferData;
-			for (block = this->blocks.begin(); block != this->blocks.end(); ++block) {
+			for (block = this->blocks.begin(); g_soundReadsSamples && block != this->blocks.end(); ++block) {
 				DWORD done;
 				block->stream->vtbl->Read(block->stream, dest, block->endPosition - block->startPosition + chunk, &done, 0x12);
 				dest += done;

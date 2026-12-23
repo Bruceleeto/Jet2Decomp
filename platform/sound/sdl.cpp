@@ -13,6 +13,8 @@
 #include <xtl.h>
 #include "../platform.h"
 
+const bool g_soundReadsSamples = true;
+
 namespace {
 const int RATE = 48000, CHUNK = 64;   // levels move over a chunk
 const DWORD CTRL3D = 0x10;
