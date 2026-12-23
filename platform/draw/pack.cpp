@@ -146,13 +146,18 @@ void UnpackPlaces(const void * packed, const UINT * list, UINT count, float (*ou
 }
 
 // ---- indices ----
-// A byte each, in blocks of triangles whose vertices are within 256 of each other, and two in the few others. They keep their places, by which the
-// materials' parts of a mesh are drawn; a strip's block needs the next one's first two. A block has a box around it, in
-// 256ths of the positions' grid, and those outside the view are not drawn.
+// In blocks of 128 triangles, a byte an index. A list's triangles are kept as strips, each after its count of vertices:
+// tools/convert.py has put them in that order and in groups of as many that are near each other. The triangles keep their
+// numbers, by which the materials' parts of a mesh are drawn. Where a block's vertices are more than 256 apart, it begins
+// with which they are. What Direct3D has as one long strip stays that; its blocks end where the vertices are too far apart,
+// a few have two bytes an index, and each needs the next one's first two. A block has a box around it, in 256ths of the
+// positions' grid, and those outside the view are not drawn.
 namespace {
 struct Block {
 	uint32_t first;            // of its indices; the last block is only that, their count
-	uint32_t at : 31, wide : 1;   // its bytes, from the first block's; two for an index
+	uint32_t at : 23;          // its bytes, from the first block's
+	uint32_t last : 8;         // a list's: its last vertex, from the base
+	uint32_t wide : 1;         // whether its vertices are far apart
 	uint16_t base;
 	uint8_t low[3], high[3];
 };
@@ -164,8 +169,32 @@ const Block * Holding(const void * packed, UINT index) {
 	const Block * b = First(packed), * end = b + ((const Blocks *)packed)->count;
 	return std::upper_bound(b, end, index, [](UINT i, const Block & block) { return i < block.first; }) - 1;
 }
-// From triangle t to the end of the block that begins there; whether it is one of two bytes an index
-bool EndBlock(const WORD * indices, UINT triangles, UINT each, UINT * t, UINT * base) {
+// Which vertices a block of a list uses, in order; how many
+UINT VerticesOf(const WORD * indices, UINT count, WORD * out) {
+	std::copy(indices, indices + count, out);
+	std::sort(out, out + count);
+	return std::unique(out, out + count) - out;
+}
+// The same as EndBlock, for a list
+bool EndListBlock(const WORD * indices, UINT triangles, UINT * t, UINT * base, UINT * last) {
+	UINT first = *t;
+	UINT end = std::min((first / BLOCK_TRIANGLES + 1) * BLOCK_TRIANGLES, triangles);
+	WORD vertices[BLOCK_TRIANGLES * 3];
+	UINT used = VerticesOf(indices + first * 3, (end - first) * 3, vertices);
+	if (used > 256) {
+		end = first + BLOCK_TRIANGLES / 2;
+		used = VerticesOf(indices + first * 3, (end - first) * 3, vertices);
+	}
+	*t = end;
+	*base = vertices[0];
+	*last = vertices[used - 1] - vertices[0];
+	bool wide = *last > 255;
+	if (wide) *last = used - 1;
+	return wide;
+}
+// From triangle t to the end of the block that begins there; whether its vertices are far apart
+bool EndBlock(const WORD * indices, UINT triangles, UINT each, UINT * t, UINT * base, UINT * last) {
+	if (each == 3) return EndListBlock(indices, triangles, t, base, last);
 	UINT low = 0xFFFF, high = 0, first = *t, end = first;
 	for (; end < triangles && end - first < BLOCK_TRIANGLES; end++) {
 		const WORD * i = indices + end * each;
@@ -178,9 +207,70 @@ bool EndBlock(const WORD * indices, UINT triangles, UINT each, UINT * t, UINT * 
 	*base = wide ? 0 : low;
 	return wide;
 }
+// A list's triangles as strips, of places in `vertices`; the bytes they take. out may be NULL
+UINT WriteStrips(const WORD * triangles, UINT count, const WORD * vertices, UINT used, BYTE * out) {
+	auto place = [&](WORD vertex) { return std::lower_bound(vertices, vertices + used, vertex) - vertices; };
+	UINT bytes = 0;
+	for (UINT t = 0; t < count;) {
+		const WORD * first = triangles + t * 3;
+		UINT length = 3;
+		for (; t + length - 2 < count; length++) {
+			// as Direct3D has a strip's triangles, every other one with its first two corners swapped
+			const WORD * before = first + (length - 3) * 3;
+			const WORD * next = before + 3;
+			bool swapped = length % 2 != 0;
+			WORD one = swapped ? before[2] : before[0];
+			WORD two = swapped ? before[1] : before[2];
+			if (next[0] != one || next[1] != two) break;
+		}
+		if (out) {
+			out[bytes] = length;
+			out[bytes + 1] = place(first[0]);
+			out[bytes + 2] = place(first[1]);
+			for (UINT i = 2; i < length; i++) out[bytes + 1 + i] = place(first[(i - 2) * 3 + 2]);
+		}
+		bytes += 1 + length;
+		t += length - 2;
+	}
+	return bytes;
+}
+// A block of a list: which vertices, if they are far apart, and the strips. The bytes it takes; out may be NULL
+UINT WriteListBlock(const WORD * triangles, UINT count, bool wide, UINT base, BYTE * out) {
+	WORD vertices[BLOCK_TRIANGLES * 3];
+	if (!wide) {
+		for (UINT i = 0; i < 256; i++) vertices[i] = base + i;
+		return WriteStrips(triangles, count, vertices, std::min(256u, 0x10000 - base), out);
+	}
+	UINT used = VerticesOf(triangles, count * 3, vertices);
+	UINT head = used * 2;
+	if (out) memcpy(out, vertices, head);
+	return head + WriteStrips(triangles, count, vertices, used, out ? out + head : NULL);
+}
+BlockInView ListBlock(const Block & b, const BYTE * data, UINT skip, UINT triangles, bool inside) {
+	UINT count = b.last + 1;
+	bool partial = triangles * 3 != (&b)[1].first - b.first;
+	BlockInView block = { data + b.at, NULL, count, b.base, skip, triangles, partial, inside };
+	if (b.wide) {
+		block.vertices = (const WORD *)block.strips;
+		block.strips += count * 2;
+	}
+	return block;
+}
+WORD * ReadStrips(const BlockInView & block, WORD * out) {
+	auto vertex = [&](BYTE i) -> WORD { return block.vertices ? block.vertices[i] : block.base + i; };
+	EachStrip(block, [&](const BYTE * strip, UINT length, bool odd) {
+		for (UINT i = 0; i + 2 < length; i++) {
+			bool swapped = (i % 2 != 0) != odd;
+			*out++ = vertex(strip[swapped ? i + 1 : i]);
+			*out++ = vertex(strip[swapped ? i : i + 1]);
+			*out++ = vertex(strip[i + 2]);
+		}
+	});
+	return out;
+}
 UINT CountBlocks(const WORD * indices, UINT triangles, UINT each) {
-	UINT blocks = 0, base;
-	for (UINT t = 0; t < triangles; blocks++) EndBlock(indices, triangles, each, &t, &base);
+	UINT blocks = 0, base, last;
+	for (UINT t = 0; t < triangles; blocks++) EndBlock(indices, triangles, each, &t, &base, &last);
 	return blocks;
 }
 }  // namespace
@@ -188,32 +278,33 @@ UINT CountBlocks(const WORD * indices, UINT triangles, UINT each) {
 UINT RenderPackIndices(const WORD * indices, UINT count, bool strip, const void * packed, void * out) {
 	const Packed & p = *(const Packed *)packed;
 	const BYTE * vertices = (const BYTE *)(&p + 1);
-	if (count < 3) return 0;
+	if (count < 3 || (!strip && count % 3)) return 0;
 	UINT each = strip ? 1 : 3, triangles = strip ? count - 2 : count / 3, blocks = 0, bytes = 0;
 	if (out) *(Blocks *)out = { CountBlocks(indices, triangles, each), strip };
 	Block * b = out ? (Block *)First(out) : NULL;
 	BYTE * data = b ? (BYTE *)(b + ((Blocks *)out)->count + 1) : NULL;
 	for (UINT t = 0; t < triangles; blocks++) {
-		UINT first = t, low;
-		bool wide = EndBlock(indices, triangles, each, &t, &low);
-		// a strip's last two, and what is left of a list, are the last block's
+		UINT first = t, low, last = 0;
+		bool wide = EndBlock(indices, triangles, each, &t, &low, &last);
+		// a strip's last two are the last block's
 		UINT from = first * each, end = t == triangles ? count : t * each;
 		bytes += bytes & wide;
 		if (b) {
 			Block & block = b[blocks];
-			block.first = from, block.at = bytes, block.wide = wide, block.base = low;
+			block.first = from, block.at = bytes, block.last = last, block.wide = wide, block.base = low;
 			uint16_t box[2][3] = { { 0xFFFF, 0xFFFF, 0xFFFF }, { 0, 0, 0 } };
 			for (UINT i = from; i < t * each + (strip ? 2 : 0); i++) {
 				const uint16_t * at = (const uint16_t *)(vertices + indices[i] * p.stride);
 				for (int axis = 0; axis < 3; axis++) box[0][axis] = std::min(box[0][axis], at[axis]), box[1][axis] = std::max(box[1][axis], at[axis]);
 			}
 			for (int axis = 0; axis < 3; axis++) block.low[axis] = box[0][axis] >> 8, block.high[axis] = box[1][axis] >> 8;
-			for (UINT i = from; i < end; i++) {
+			for (UINT i = from; strip && i < end; i++) {
 				if (wide) ((WORD *)(data + bytes))[i - from] = indices[i];
 				else data[bytes + i - from] = indices[i] - low;
 			}
 		}
-		bytes += (end - from) << wide;
+		if (strip) bytes += (end - from) << wide;
+		else bytes += WriteListBlock(indices + from, t - first, wide, low, b ? data + bytes : NULL);
 	}
 	if (b) b[blocks].first = count;
 	UINT size = sizeof(Blocks) + (blocks + 1) * sizeof(Block) + bytes;
@@ -224,8 +315,14 @@ UINT RenderPackIndices(const WORD * indices, UINT count, bool strip, const void 
 void RenderUnpackIndices(const void * packed, UINT first, UINT count, WORD * out) {
 	const Block * b = Holding(packed, first);
 	const BYTE * data = (const BYTE *)(First(packed) + ((const Blocks *)packed)->count + 1);
+	const bool strip = ((const Blocks *)packed)->strip;
 	for (UINT i = first; i < first + count; b++) {
 		UINT end = std::min((UINT)b[1].first, first + count);
+		if (!strip) {
+			out = ReadStrips(ListBlock(*b, data, (i - b->first) / 3, (end - i) / 3, true), out);
+			i = end;
+			continue;
+		}
 		if (b->wide) memcpy(out, (const WORD *)(data + b->at) + (i - b->first), (end - i) * 2), out += end - i, i = end;
 		else for (const BYTE * from = data + b->at + (i - b->first); i < end; i++) *out++ = b->base + *from++;
 	}
@@ -321,9 +418,7 @@ void EachInView(const void * packed, UINT first, UINT count, const void * vertic
 		i = std::min((UINT)b[1].first, end);
 		int seen = Seen(p, *b, from, end, false, clip, planes);
 		if (seen == OUTSIDE) continue;
-		BlockInView in = { data + b->at + (from - b->first), NULL, b->base, i - from, seen == INSIDE };
-		if (b->wide) in.wide = (const WORD *)(data + b->at) + (from - b->first);
-		draw(in);
+		draw(ListBlock(*b, data, (from - b->first) / 3, (i - from) / 3, seen == INSIDE));
 	}
 }
 

@@ -3,6 +3,7 @@ as on the Dreamcast: what the Xbox did with several textures in one is drawn as 
 platform/pvr) has DrawBatch and the functions of the frame, the target and the textures. */
 #ifndef DRAW_H
 #define DRAW_H
+#include <algorithm>
 #include <xtl.h>
 #include "vertex.h"
 #include "../../src/MUSASHI/Renderer.hpp"
@@ -51,13 +52,34 @@ struct Packed {
 	uint32_t unused[6];
 };
 
-// A block of a list's triangles in view: a byte each from a base, or two
+// A block of a list's triangles in view, as strips: each its count of vertices, then a byte for each of them
 struct BlockInView {
-	const BYTE * narrow;
-	const WORD * wide;       // instead, if not NULL
-	UINT base, count;        // of indices
+	const BYTE * strips;
+	const WORD * vertices;   // which of the mesh's they are; NULL: those from the base on
+	UINT used, base;         // how many vertices
+	UINT skip, triangles;    // which of the block's: a draw may be of only some
+	bool partial;            // it is
 	bool inside;             // wholly in the picture: nothing to cut or leave out
 };
+// Calls draw(strip, vertices, odd) for each strip. odd: the first triangle is one that a strip has the other way round
+template <class DRAW> inline void EachStrip(const BlockInView & block, DRAW draw) {
+	const BYTE * strip = block.strips;
+	UINT skip = block.skip;
+	UINT left = block.triangles;
+	while (left) {
+		UINT vertices = *strip++;
+		UINT triangles = vertices - 2;
+		if (skip < triangles) {
+			UINT wanted = std::min(triangles - skip, left);
+			draw(strip + skip, wanted + 2, skip % 2 != 0);
+			left -= wanted;
+			skip = 0;
+		} else {
+			skip -= triangles;
+		}
+		strip += vertices;
+	}
+}
 void EachInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX & clip, void (* draw)(const BlockInView & block));
 
 // Scenery: a packed list whose vertices have nothing that differs but a position and coordinates, which are taken as they are.

@@ -73,26 +73,32 @@ struct SceneryDraw {
 
 struct Placed { float x, y, z; };
 alignas(32) Placed s_placed[256];
-alignas(32) BYTE s_edges[256];        // the picture's that a vertex is outside; NOT_YET
-WORD s_strip[128 * 3 + 8];            // as Shape's: a vertex, or a triangle to be cut
+alignas(32) BYTE s_edges[256];        // the picture's that a vertex is outside
+WORD s_strip[128 * 4];                // what is sent: a vertex, or a triangle to be cut. At most four for each triangle
 UINT s_stripped;
-enum { NOT_YET = 0xFF, STRIP_LAST = 0x8000, STRIP_CUT = 0x4000, STRIP_EDGES = 8 };
+enum { STRIP_LAST = 0x8000, STRIP_CUT = 0x4000, STRIP_EDGES = 8 };
 
-template <bool INSIDE_ALL> inline void PlaceOne(const SceneryDraw & s, const BYTE * vertices, UINT i) {
-	const uint16_t * from = (const uint16_t *)(vertices + i * s.stride);
-	shz_vec4_t at = shz_xmtrx_transform_vec4(shz_vec4_init((int)from[0], (int)from[1], (int)from[2], 1));
-	float x = at.x, y = at.y, z = at.z, w = at.w;
-	int edges = 0;
-	if (!INSIDE_ALL) {
-		edges = (z < 0) | (w < 1e-4f) << 1 | (x < 0) << 2 | (x > s.width * w) << 3 | (y > s.height * w) << 4 | (y < 0) << 5;
-		s_edges[i] = edges;
-		if (edges & 3) return;
-	} else {
-		s_edges[i] = 0;
+// Where the block's vertices from `first` to `last` are in the picture
+template <bool INSIDE_ALL>
+void PlaceVertices(const SceneryDraw & s, const BYTE * vertices, UINT first, UINT last) {
+	const BYTE * from = vertices + first * s.stride;
+	for (UINT i = first; i <= last; i++, from += s.stride) {
+		const uint16_t * at = (const uint16_t *)from;
+		shz_vec4_t v = shz_vec4_init((int)at[0], (int)at[1], (int)at[2], 1);
+		v = shz_xmtrx_transform_vec4(v);
+		if (!INSIDE_ALL) {
+			int edges = (v.z < 0) | (v.w < 1e-4f) << 1;
+			edges |= (v.x < 0) << 2 | (v.x > s.width * v.w) << 3;
+			edges |= (v.y > s.height * v.w) << 4 | (v.y < 0) << 5;
+			s_edges[i] = edges;
+			if (edges & 3) continue;
+		}
+		float inverse = shz_invf_fsrra(v.w);
+		Placed & to = s_placed[i];
+		to.x = v.x * inverse;
+		to.y = v.y * inverse;
+		to.z = inverse * s.layer;
 	}
-	float over = shz_invf_fsrra(w);
-	Placed & to = s_placed[i];
-	to.x = x * over, to.y = y * over, to.z = over * s.layer;
 }
 
 Point CornerOf(const SceneryDraw & s, const BYTE * vertices, UINT i) {
@@ -103,73 +109,75 @@ Point CornerOf(const SceneryDraw & s, const BYTE * vertices, UINT i) {
 	return p;
 }
 
-// The block's triangles into s_strip, with the rules of Strips
-template <bool INSIDE_ALL, class INDEX> void StripBlock(SceneryDraw & s, const BYTE * vertices, const INDEX * in, UINT count) {
-	WORD * out = s_strip;
-	int open = 0, idle = 0, before = 0, last = 0;       // the strip so far, and its last two
-	const int away = s.away;
-	auto close = [&]() __attribute__((always_inline)) {
-		if (open) out -= idle, out[-1] |= STRIP_LAST;
-		open = idle = 0;
-	};
-	for (const INDEX * end = in + count; in < end; in += 3) {
-		UINT a = in[0], b = in[1], c = in[2];
-		if (a == b || b == c || a == c) continue;
-		if (s_edges[a] == NOT_YET) PlaceOne<INSIDE_ALL>(s, vertices, a), s.placed++;
-		if (s_edges[b] == NOT_YET) PlaceOne<INSIDE_ALL>(s, vertices, b), s.placed++;
-		if (s_edges[c] == NOT_YET) PlaceOne<INSIDE_ALL>(s, vertices, c), s.placed++;
+// Whether it covers the middle of no pixel, as Strips::Tiny
+bool BetweenPixels(float a, float b, float c) {
+	float low = std::min(std::min(a, b), c), high = std::max(std::max(a, b), c);
+	return high - low < 1 && fabsf(low) < 1e6f && -Floor(0.51f - low) > Floor(high - 0.49f);
+}
+// Whether a triangle in the picture faces away, or is too small to be seen
+inline bool Hidden(const Placed & p, const Placed & q, const Placed & r, int away) {
+	float qx = q.x - p.x, qy = q.y - p.y;
+	float rx = r.x - p.x, ry = r.y - p.y;
+	if ((qx * ry - rx * qy) * away < 0) return true;   // y is down
+	bool narrow = fabsf(qx) < 1 && fabsf(rx) < 1;
+	bool low = fabsf(qy) < 1 && fabsf(ry) < 1;
+	if (!narrow && !low) return false;
+	return BetweenPixels(p.x, q.x, r.x) || BetweenPixels(p.y, q.y, r.y);
+}
+bool FacesAway(const SceneryDraw & s, const BYTE * vertices, UINT a, UINT b, UINT c) {
+	if (!s.away) return false;
+	Point p = CornerOf(s, vertices, a), q = CornerOf(s, vertices, b), r = CornerOf(s, vertices, c);
+	float area = p.x * (q.y * r.w - r.y * q.w) - p.y * (q.x * r.w - r.x * q.w) + p.w * (q.x * r.y - r.x * q.y);
+	return area * s.away > 0;
+}
+
+// Adds a triangle that has a corner behind the camera, to be cut when it is sent
+WORD * AddCut(const SceneryDraw & s, const BYTE * vertices, UINT a, UINT b, UINT c, UINT cut, WORD * out) {
+	if (FacesAway(s, vertices, a, b, c)) return out;
+	*out++ = STRIP_CUT | cut << STRIP_EDGES | a;
+	*out++ = b;
+	*out++ = c;
+	return out;
+}
+
+// Adds to s_strip what is seen of one of the mesh's strips. Where some of its triangles are not, it goes on through one or
+// two of them, as that takes no more vertices than to begin again, and ends before more.
+template <bool INSIDE_ALL>
+void AddStrip(const SceneryDraw & s, const BYTE * vertices, const BYTE * strip, UINT count, bool odd) {
+	WORD * out = s_strip + s_stripped;
+	bool open = false;
+	UINT added = 0;                   // the strip's vertices before this one are in, while it is open
+	bool swapped = odd;               // the chip has every other triangle the other way round, as Direct3D
+	int away = odd ? -s.away : s.away;
+	const Placed * p = &s_placed[strip[0]];
+	const Placed * q = &s_placed[strip[1]];
+	const Placed * r;
+	for (UINT i = 0; i + 2 < count; i++, p = q, q = r, away = -away, swapped = !swapped) {
+		r = &s_placed[strip[i + 2]];
 		if (!INSIDE_ALL) {
-			UINT ea = s_edges[a], eb = s_edges[b], ec = s_edges[c];
-			if (ea & eb & ec) continue;
-			if (UINT cut = (ea | eb | ec) & 3) {
-				close();
-				if (away) {
-					Point p = CornerOf(s, vertices, a), q = CornerOf(s, vertices, b), r = CornerOf(s, vertices, c);
-					float area = p.x * (q.y * r.w - r.y * q.w) - p.y * (q.x * r.w - r.x * q.w) + p.w * (q.x * r.y - r.x * q.y);
-					if (area * away > 0) continue;
-				}
-				out[0] = STRIP_CUT | cut << STRIP_EDGES | a, out[1] = b, out[2] = c;
-				out += 3;
+			UINT a = strip[i], b = strip[i + 1], c = strip[i + 2];
+			if (s_edges[a] & s_edges[b] & s_edges[c]) continue;
+			UINT cut = (s_edges[a] | s_edges[b] | s_edges[c]) & 3;
+			if (cut) {
+				if (open) out[-1] |= STRIP_LAST;
+				open = false;
+				out = swapped ? AddCut(s, vertices, b, a, c, cut, out) : AddCut(s, vertices, a, b, c, cut, out);
 				continue;
 			}
 		}
-		const Placed & p = s_placed[a], & q = s_placed[b], & r = s_placed[c];
-		float qx = q.x - p.x, qy = q.y - p.y, rx = r.x - p.x, ry = r.y - p.y;
-		bool hidden = (qx * ry - rx * qy) * away < 0;   // y is down
-		if (!hidden) {
-			// Strips::Tiny, for the few that may be
-			if ((fabsf(qx) < 1 && fabsf(rx) < 1) || (fabsf(qy) < 1 && fabsf(ry) < 1)) {
-				auto none = [](float a, float b, float c) {
-					float low = std::min(std::min(a, b), c), high = std::max(std::max(a, b), c);
-					return high - low < 1 && fabsf(low) < 1e6f && -Floor(0.51f - low) > Floor(high - 0.49f);
-				};
-				hidden = none(p.x, q.x, r.x) || none(p.y, q.y, r.y);
-			}
+		if (Hidden(*p, *q, *r, away)) continue;
+		if (open && i > added) {
+			out[-1] |= STRIP_LAST;
+			open = false;
 		}
-		if (open) {
-			if (hidden && idle == 2) { close(); continue; }
-			int rest = -1;
-			for (int turn = 0; ; turn++) {
-				int one = open & 1 ? last : before, two = open & 1 ? before : last;   // the edge as this triangle has it
-				rest = (int)a == one && (int)b == two ? c : (int)b == one && (int)c == two ? a : (int)c == one && (int)a == two ? b : -1;
-				if (rest >= 0 || turn == 2 || open != 3 || idle) break;
-				WORD first = out[-3];
-				out[-3] = out[-2], out[-2] = out[-1], out[-1] = first;
-				before = out[-2], last = out[-1];
-			}
-			if (rest >= 0) {
-				idle = hidden ? idle + 1 : 0;
-				*out++ = rest, open++;
-				before = last, last = rest;
-				continue;
-			}
-			close();
+		if (!open) {
+			if (swapped) *out++ = strip[i];   // one vertex twice, to begin with a triangle that is the other way round
+			added = i;
+			open = true;
 		}
-		if (hidden) continue;
-		out[0] = a, out[1] = b, out[2] = c;
-		out += 3, open = 3, before = b, last = c;
+		for (; added < i + 3; added++) *out++ = strip[added];
 	}
-	close();
+	if (open) out[-1] |= STRIP_LAST;
 	s_stripped = out - s_strip;
 }
 
@@ -230,30 +238,45 @@ template <bool SHADED> void SendBlock(SceneryDraw & s, const SceneryPass & p, co
 	}
 }
 
+// The vertices of a block that are not next to each other in the mesh, one after another
+const BYTE * Gather(const SceneryDraw & s, const BlockInView & block) {
+	alignas(32) static BYTE gathered[256 * 32];
+	BYTE * to = gathered;
+	for (UINT i = 0; i < block.used; i++) {
+		const uint32_t * from = (const uint32_t *)(s.vertices + block.vertices[i] * s.stride);
+		for (UINT k = 0; k < s.stride; k += 4) *(uint32_t *)(to + k) = *from++;
+		to += s.stride;
+	}
+	return gathered;
+}
+
+template <bool INSIDE_ALL>
+void MakeStrips(SceneryDraw & s, const BlockInView & block, const BYTE * vertices) {
+	UINT first = 0, last = block.used - 1;
+	if (block.partial) {
+		first = 255, last = 0;
+		EachStrip(block, [&](const BYTE * strip, UINT count, bool odd) {
+			for (UINT i = 0; i < count; i++) {
+				first = std::min(first, (UINT)strip[i]);
+				last = std::max(last, (UINT)strip[i]);
+			}
+		});
+	}
+	PlaceVertices<INSIDE_ALL>(s, vertices, first, last);
+	s.placed += last - first + 1;
+	EachStrip(block, [&](const BYTE * strip, UINT count, bool odd) {
+		AddStrip<INSIDE_ALL>(s, vertices, strip, count, odd);
+	});
+}
+
 void DrawSceneryBlock(const BlockInView & block) {
 	SceneryDraw & s = s_scenery;
-	g_triangles += block.count / 3;
+	g_triangles += block.triangles;
 	const BYTE * vertices = s.vertices + block.base * s.stride;
-	memset(s_edges, NOT_YET, sizeof s_edges);
-	if (block.wide) {
-		// too far apart for a byte: gathered, as they are few
-		alignas(32) static BYTE near[128 * 3 * sizeof(uint16_t) * 16];
-		static BYTE indices[128 * 3];
-		static WORD which[128 * 3];
-		UINT used = 0;
-		for (UINT i = 0; i < block.count; i++) {
-			UINT k = 0;
-			while (k < used && which[k] != block.wide[i]) k++;
-			if (k == used) which[used++] = block.wide[i], memcpy(near + k * s.stride, vertices + block.wide[i] * s.stride, s.stride);
-			indices[i] = k;
-		}
-		vertices = near;
-		StripBlock<false>(s, vertices, indices, block.count);
-	} else if (block.inside) {
-		StripBlock<true>(s, vertices, block.narrow, block.count);
-	} else {
-		StripBlock<false>(s, vertices, block.narrow, block.count);
-	}
+	if (block.vertices) vertices = Gather(s, block);
+	s_stripped = 0;
+	if (block.inside) MakeStrips<true>(s, block, vertices);
+	else MakeStrips<false>(s, block, vertices);
 	if (!s_stripped) return;
 	s.shaded += s_stripped;
 	ShadeRow * row = NULL;
