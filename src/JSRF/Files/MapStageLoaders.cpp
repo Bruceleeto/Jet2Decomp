@@ -7,6 +7,7 @@ block starts at 0x36880.
 #include "MapStageLoaders.hpp"
 #include "../Effect/EffectView.hpp"
 #include "../Core/CTextureSlots.hpp"
+#include "../../MUSASHI/Renderer.hpp"
 
 // Address: 0x000352D0
 // Status: matching
@@ -416,6 +417,8 @@ BOOL FileManager::readStage_MAYBE1() {
 	case 1:
 		if (!CacheHeldFile()) break;
 		this->stagePtrs->stageBin = new StageBin(this->stagePtrs->stageBinFileBuf);
+		makeStagePath(path, ".see");                                                     // not of the original
+		RenderSightOpen(this->stagePtrs->stageBin->GetVisuals(), path);
 		this->stgBinLoadState = 2;
 	case 2:
 		makeStagePath(path, "t.bin");

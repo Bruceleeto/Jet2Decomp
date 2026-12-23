@@ -7,6 +7,7 @@ StageBin, CStageRegions, CTalkRegistry, 0x0006A1B0-0x0006C6E0.
 #include "../../MUSASHI/MMatrix.hpp"
 #include "../Stage/CStageRegions.hpp"
 #include "../Core/CTextureSlots.hpp"
+#include "../../MUSASHI/Renderer.hpp"
 #include "../Core/KeyframeAnimation.hpp"
 #include "Records.hpp"
 
@@ -296,6 +297,7 @@ void CStageRegions::UpdateVisibleRegions(D3DVECTOR * position) {
 	for (int b = 0; b < 8; b++) {
 		this->visible[b] = 0;
 	}
+	RenderSightFrom(this->visuals, &position->x);   // not of the original
 	if (this->visuals == NULL) {
 		return;
 	}
@@ -695,6 +697,7 @@ extern DWORD g_keyIds_MAYBE[26];
 // Status: matching
 StageBin::~StageBin() {
 	UINT i;
+	RenderSightClose(this->fileVisuals);   // not of the original
 	if (this->draws != NULL) {
 		VirtualFree(this->draws, 0, 0x8000);
 	}
@@ -769,11 +772,13 @@ void StageBin::LoadModelSet(UINT modelSet, UINT * records) {
 					this->models[model].progress->flags &= ~0x20;
 					this->models[model].progress->flags |= 0x20;
 				}
+				RenderSightModel(this->fileVisuals, model);   // not of the original
 				if (mode != 0) {
 					this->models[model].progress->Create(g_pMGameGLInterface, g_drawFactory, node);
 				} else {
 					this->models[model].progress->Create(g_pMGameGLInterface, g_drawFactory, node);
 				}
+				RenderSightModel(NULL, 0);
 				this->models[model].progress->partTextures = (UINT *)this->models[model].textures;
 				if (kind == 2 || kind == 4) {
 					this->models[model].progress->drawMode = 2;

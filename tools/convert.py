@@ -7,7 +7,8 @@
 pc/ has the folders of game/. In the .dat and .bin files the textures are replaced by the PowerVR's (platform/pvr/texture.h),
 and the offsets and sizes about them follow; the rest is copied. Textures are encoded by KallistiOS's pvrtex ($PVRTEX) and
 kept in build/textures by their contents, so that a second run is quick. The stages' triangles are put in the order of
-strips by build/strips (tools/strips.cpp), which is built here, and each 128 of them have vertices of their own.
+strips by build/strips (tools/strips.cpp), which is built here, and each 128 of them have vertices of their own: or
+each group, in the stages that tools/sight.py was run for.
 """
 import hashlib, os, shutil, struct, subprocess, sys, tempfile
 from multiprocessing import Pool
@@ -18,6 +19,8 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 GAME, PC, KEPT = ROOT / 'game', ROOT / 'pc', ROOT / 'build' / 'textures'
+SIGHT = ROOT / 'build' / 'sight'     # tools/sight.py's groups of triangles, for the stages that it was run for
+NO_GROUP, NEVER_SEEN = -1, -2        # in place of a group
 PVRTEX = os.environ.get('PVRTEX', '/opt/toolchains/dc/kos/utils/pvrtex/pvrtex')
 VERSION = b'1'           # of what is kept: another one when Encode changes
 CONVERTED = 0x200000     # TEXTURE_CONVERTED in src/MUSASHI/Renderer.hpp
@@ -193,12 +196,13 @@ def stage_meshes(d):
             if parts: ranges = [struct.unpack_from('<2I', d, base + part + i * 0x20)[::-1] for i in range(parts)]
             yield base + mesh, base + vertices, count, stride, base + indices, index_count, ranges
 
-def strip_order(meshes):
-    """each mesh's (positions, indices, parts) as indices with the triangles of each part in the order of strips"""
+def strip_order(meshes, grouped=()):
+    """each mesh's (positions, indices, parts) as indices with the triangles of each part in the order of strips, and in groups
+    that end at each GROUP of the mesh's. The parts of the meshes whose numbers are in `grouped` are groups already"""
     questions = []
-    for positions, indices, ranges in meshes:
+    for number, (positions, indices, ranges) in enumerate(meshes):
         for first, triangles in ranges:
-            questions.append(struct.pack('<3I', len(positions), triangles, first // 3))
+            questions.append(struct.pack('<3I', len(positions), triangles, 0 if number in grouped else first // 3))
             questions.append(positions.tobytes())
             questions.append(indices[first:first + triangles * 3].tobytes())
     run = subprocess.run([STRIPS], input=b''.join(questions), stdout=subprocess.PIPE, check=True)
@@ -226,9 +230,60 @@ def group_vertices(indices):
         made += len(used)
     return np.concatenate(which), new
 
-def restrip(d):
-    """a stage's list with its triangles in the order of strips, and vertices of its own for each group of them"""
+def groups_of(path):
+    """(model, mesh's offset): the number of each triangle's group, for a file of a stage that tools/sight.py was run for"""
+    kept = SIGHT / f'{path.name[3:5]}.npz'
+    if path.name[:3].lower() != 'stg' or not kept.exists(): return {}
+    data = np.load(kept)
+    labels = np.split(data['labels'], np.cumsum(data['lengths'])[:-1])
+    return dict(zip(map(tuple, data['keys'].tolist()), labels))
+
+def gather(indices, ranges, labels):
+    """a list with each part's triangles in the order of their groups and without those that are never seen; the groups, and
+    where each part is now, both as (first index, triangles)"""
+    out, groups, parts, at = [], [], {}, 0
+    for first, triangles in ranges:
+        own = labels[first // 3:first // 3 + triangles].copy()
+        if triangles and (own == NEVER_SEEN).all(): own[0] = 0      # a part of nothing might not be drawn well
+        kept = np.nonzero(own != NEVER_SEEN)[0]
+        order = kept[np.argsort(own[kept], kind='stable')]
+        out.append(indices[first:first + triangles * 3].reshape(-1, 3)[order].reshape(-1))
+        parts[first, triangles] = at, len(kept)
+        for size in np.unique(own[kept], return_counts=True)[1].tolist():
+            groups.append((at, size))
+            at += size * 3
+    return np.concatenate(out), groups, parts
+
+def vertices_of_groups(indices, groups):
+    """as group_vertices, with each group's first index the last of its vertices: so RenderPackIndices finds where they begin"""
+    which, new, made = [], np.empty(len(indices), '<u2'), 0
+    for at, triangles in groups:
+        here = indices[at:at + triangles * 3]
+        used, places, inverse = np.unique(here, return_index=True, return_inverse=True)
+        order = np.argsort(places)
+        order = np.append(order[1:], order[0])
+        rank = np.empty(len(used), np.int64)
+        rank[order] = np.arange(len(used))
+        if made + len(used) > 0x10000: return None
+        new[at:at + triangles * 3] = made + rank[inverse]
+        which.append(used[order])
+        made += len(used)
+    return np.concatenate(which), new
+
+def hash_of(positions, indices):
+    """as platform/draw/pack.cpp has it, FNV-1a by words"""
+    value = 0x811C9DC5
+    for word in positions.view('<u4').reshape(-1).tolist() + indices.tolist():
+        value = (value ^ word) * 0x01000193 & 0xFFFFFFFF
+    return value
+
+def restrip(d, labels={}, found=None):
+    """a stage's list with its triangles in the order of strips, and vertices of its own for each group of them. labels: what
+    groups_of has; found: gets (model, hash, first group) of each mesh that is in those groups"""
     meshes, seen = [], []
+    models = {}
+    for head, base, nodes in stage_models(d):
+        for node in range(base, base + nodes * 0x80, 0x80): models[base + U32(d, node)] = U32(d, head + 4), U32(d, node)
     for description, vertices, count, stride, at, index_count, ranges in stage_meshes(d):
         indices = np.frombuffer(d, '<u2', index_count, at).astype(np.uint32)
         ranges = sorted(set(ranges))
@@ -240,17 +295,36 @@ def restrip(d):
         meshes.append((description, vertices, whole, at, indices, ranges))
     spans = sorted((m[1], m[1] + m[2].size) for m in meshes)
     if any(a[1] > b[0] for a, b in zip(spans, spans[1:])): return d        # shared vertices: none do
-    orders = strip_order([(whole[:, :12], indices, ranges) for _, _, whole, _, indices, ranges in meshes])
+    asked, groups, parts = [], {}, {}
+    for number, (description, _, whole, _, indices, ranges) in enumerate(meshes):
+        own = labels.get(models[description])
+        if own is not None and len(own) * 3 == len(indices) and not (own == NO_GROUP).any():
+            indices, ranges, now = gather(indices, ranges, own)
+            if vertices_of_groups(indices, ranges): groups[number], parts[description] = ranges, now
+            else: indices, ranges = meshes[number][4:]
+        asked.append((whole[:, :12], indices, ranges))
+    orders = strip_order(asked, groups)
 
     out, grown = bytearray(d), []
-    for (description, vertices, whole, at, _, _), indices in zip(meshes, orders):
-        made = group_vertices(indices)
+    for number, ((description, vertices, whole, at, _, _), indices) in enumerate(zip(meshes, orders)):
+        made = vertices_of_groups(indices, groups[number]) if number in groups else group_vertices(indices)
         if not made: continue
         which, new = made
         out[at:at + len(new) * 2] = new.tobytes()
         struct.pack_into('<I', out, description + 4, len(which))
+        struct.pack_into('<I', out, description + 20, len(new))
         data = whole[which].tobytes()
+        if number in groups and found is not None:
+            model = models[description]
+            first = int(labels[model][labels[model] != NEVER_SEEN].min())
+            found.append((model[0], hash_of(whole[which][:, :12].copy(), new), first))
         grown.append((vertices, vertices + whole.size, data + bytes((whole.size - len(data)) % 16)))
+    for head, base, nodes in stage_models(d):
+        for node in range(base, base + nodes * 0x80, 0x80):
+            now, records = parts.get(base + U32(d, node)), base + U32(d, node + 0x70)
+            for record in range(records, records + U32(d, node + 0x74) * 0x20, 0x20) if now else ():
+                triangles, first = struct.unpack_from('<2I', d, record)
+                struct.pack_into('<2I', out, record, *now[first, triangles][::-1])
     # the offsets past what has grown follow, then the models' sizes
     grown.sort()
     moved = lambda place: place + sum(len(data) - (end - start) for start, end, data in grown if end <= place)
@@ -294,7 +368,7 @@ def rebuild(path, same=False):
     d = path.read_bytes()
     textures, sections, sized = parts(path, d)
     if sized and not same:
-        d = restrip(d)
+        d = restrip(d, groups_of(path))
         textures = flat(d)
     pieces, moves, last, shift = [], [], 0, 0      # moves: from each old offset on, how far things are moved
     counts = [0, 0]

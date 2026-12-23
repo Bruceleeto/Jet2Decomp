@@ -42,6 +42,10 @@ UINT RenderPackIndices(const WORD *, UINT, bool, const void *, void *) { return 
 void RenderUnpackIndices(const void *, UINT, UINT, WORD *) {}
 void RendererPad(XINPUT_GAMEPAD *) {}
 UINT RenderPackedSize(const void *, UINT, DWORD) { return 0; }
+void RenderSightOpen(const void *, const char *) {}
+void RenderSightClose(const void *) {}
+void RenderSightModel(const void *, UINT) {}
+void RenderSightFrom(const void *, const float *) {}
 void RenderPack(const void *, UINT, DWORD, void *) {}
 UINT RenderUnpack(const void *, UINT, UINT, void *) { return 0; }
 D3DTexture * RenderConverted(const TextureDesc *) { return NULL; }

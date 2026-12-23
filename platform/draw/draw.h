@@ -82,6 +82,12 @@ template <class DRAW> inline void EachStrip(const BlockInView & block, DRAW draw
 }
 void EachInView(const void * packed, UINT first, UINT count, const void * vertices, const D3DMATRIX & clip, void (* draw)(const BlockInView & block));
 
+// The first of a mesh's groups of triangles in its stage's list, by the hash of its places and indices (sight.cpp); and a bit
+// for each group, whether it can be seen from where the camera is, or NULL: all may be
+enum { NO_GROUP = 0xFFFFFFFF };
+UINT SightGroup(uint32_t hash);
+const BYTE * SeenGroups();
+
 // Scenery: a packed list whose vertices have nothing that differs but a position and coordinates, which are taken as they are.
 // Whether the renderer drew it; what it does not know is drawn as all else.
 struct Scenery {

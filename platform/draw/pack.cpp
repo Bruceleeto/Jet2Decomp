@@ -57,6 +57,9 @@ bool Describe(const float * vertices, UINT count, DWORD format, Packed * p) {
 	return sizeof *p + p->stride * count < p->whole * count;
 }
 
+uint32_t s_hash;                     // of the places of the mesh last packed: its indices follow
+uint32_t Hash(uint32_t hash, uint32_t word) { return (hash ^ word) * 0x01000193; }   // FNV-1a, as in tools/convert.py
+
 int16_t Signed(float x) { return (int16_t)lrintf(std::min(std::max(x, -1.0f), 1.0f) * 32767); }
 }  // namespace
 
@@ -72,7 +75,9 @@ void RenderPack(const void * vertices, UINT count, DWORD format, void * out) {
 	Read(format, &f);
 	uint16_t * to = (uint16_t *)(&p + 1);
 	const float * v = (const float *)vertices;
+	s_hash = 0x811C9DC5;
 	for (UINT n = 0; n < count; n++, v += p.whole / 4) {
+		for (int axis = 0; axis < 3; axis++) s_hash = Hash(s_hash, ((const uint32_t *)v)[axis]);
 		for (UINT i = 0; i < f.Floats(); i++) {
 			if (p.step[i]) *to++ = (uint16_t)lrintf((v[f.Offset(i)] - p.origin[i]) / p.step[i]);
 			if (i != 2) continue;
@@ -151,7 +156,8 @@ void UnpackPlaces(const void * packed, const UINT * list, UINT count, float (*ou
 // numbers, by which the materials' parts of a mesh are drawn. Where a block's vertices are more than 256 apart, it begins
 // with which they are. What Direct3D has as one long strip stays that; its blocks end where the vertices are too far apart,
 // a few have two bytes an index, and each needs the next one's first two. A block has a box around it, in 256ths of the
-// positions' grid, and those outside the view are not drawn.
+// positions' grid, and those outside the view are not drawn. Where tools/sight.py has been, a block is one of its groups of
+// triangles, and those that cannot be seen from where the camera is are not drawn either.
 namespace {
 struct Block {
 	uint32_t first;            // of its indices; the last block is only that, their count
@@ -161,7 +167,8 @@ struct Block {
 	uint16_t base;
 	uint8_t low[3], high[3];
 };
-struct Blocks { uint32_t count, strip; };   // then the blocks, then the bytes
+// Before the blocks, after which are the bytes. group: the first block's number in the stage
+struct Blocks { uint32_t count, strip, group; };
 enum { BLOCK_TRIANGLES = 128, FEW = 8, WIDE_TRIANGLES = 32 };
 
 const Block * First(const void * packed) { return (const Block *)((const Blocks *)packed + 1); }
@@ -174,6 +181,27 @@ UINT VerticesOf(const WORD * indices, UINT count, WORD * out) {
 	std::copy(indices, indices + count, out);
 	std::sort(out, out + count);
 	return std::unique(out, out + count) - out;
+}
+// Where the group ends that begins at a triangle: its first index is the greatest of its vertices, whose numbers follow the
+// last group's (vertices_of_groups in tools/convert.py). `next`: the least of its vertices, then of the next one's. 0 if it is none
+UINT EndGroup(const WORD * indices, UINT triangles, UINT first, UINT * next) {
+	UINT greatest = indices[first * 3], end = first;
+	for (; end < triangles; end++) {
+		const WORD * i = indices + end * 3;
+		if (i[0] > greatest) break;
+		if (i[1] > greatest || i[2] > greatest || std::min(i[0], std::min(i[1], i[2])) < *next) return 0;
+	}
+	if (end - first > BLOCK_TRIANGLES || greatest - *next > 255) return 0;
+	*next = greatest + 1;
+	return end;
+}
+bool InGroups(const WORD * indices, UINT triangles) {
+	UINT next = 0;
+	for (UINT t = 0; t < triangles;) {
+		t = EndGroup(indices, triangles, t, &next);
+		if (!t) return false;
+	}
+	return true;
 }
 // The same as EndBlock, for a list
 bool EndListBlock(const WORD * indices, UINT triangles, UINT * t, UINT * base, UINT * last) {
@@ -268,10 +296,40 @@ WORD * ReadStrips(const BlockInView & block, WORD * out) {
 	});
 	return out;
 }
-UINT CountBlocks(const WORD * indices, UINT triangles, UINT each) {
-	UINT blocks = 0, base, last;
-	for (UINT t = 0; t < triangles; blocks++) EndBlock(indices, triangles, each, &t, &base, &last);
+// The same as EndBlock, for one that may be of groups; next: 0 at the first
+bool EndGroupOrBlock(const WORD * indices, UINT triangles, UINT each, bool groups, UINT * next,
+                     UINT * t, UINT * base, UINT * last) {
+	if (!groups) return EndBlock(indices, triangles, each, t, base, last);
+	*base = *next;
+	*t = EndGroup(indices, triangles, *t, next);
+	*last = *next - 1 - *base;
+	return false;
+}
+UINT CountBlocks(const WORD * indices, UINT triangles, UINT each, bool groups) {
+	UINT blocks = 0, base, last, next = 0;
+	for (UINT t = 0; t < triangles; blocks++) EndGroupOrBlock(indices, triangles, each, groups, &next, &t, &base, &last);
 	return blocks;
+}
+// Whether one of a list's blocks cannot be seen from where the camera is
+struct Unseen {
+	const BYTE * seen;
+	UINT group;
+	const Block * first;
+	explicit Unseen(const void * packed) {
+		group = ((const Blocks *)packed)->group;
+		first = First(packed);
+		seen = group == NO_GROUP ? NULL : SeenGroups();
+	}
+	bool operator()(const Block * b) const {
+		if (!seen) return false;
+		UINT number = group + (b - first);
+		return !(seen[number >> 3] >> (number & 7) & 1);
+	}
+};
+UINT GroupOf(const WORD * indices, UINT count) {
+	uint32_t hash = s_hash;
+	for (UINT i = 0; i < count; i++) hash = Hash(hash, indices[i]);
+	return SightGroup(hash);
 }
 }  // namespace
 
@@ -280,12 +338,17 @@ UINT RenderPackIndices(const WORD * indices, UINT count, bool strip, const void 
 	const BYTE * vertices = (const BYTE *)(&p + 1);
 	if (count < 3 || (!strip && count % 3)) return 0;
 	UINT each = strip ? 1 : 3, triangles = strip ? count - 2 : count / 3, blocks = 0, bytes = 0;
-	if (out) *(Blocks *)out = { CountBlocks(indices, triangles, each), strip };
+	bool groups = !strip && InGroups(indices, triangles);
+	if (out) {
+		UINT group = groups ? GroupOf(indices, count) : NO_GROUP;
+		*(Blocks *)out = { CountBlocks(indices, triangles, each, groups), strip, group };
+	}
+	UINT next = 0;
 	Block * b = out ? (Block *)First(out) : NULL;
 	BYTE * data = b ? (BYTE *)(b + ((Blocks *)out)->count + 1) : NULL;
 	for (UINT t = 0; t < triangles; blocks++) {
 		UINT first = t, low, last = 0;
-		bool wide = EndBlock(indices, triangles, each, &t, &low, &last);
+		bool wide = EndGroupOrBlock(indices, triangles, each, groups, &next, &t, &low, &last);
 		// a strip's last two are the last block's
 		UINT from = first * each, end = t == triangles ? count : t * each;
 		bytes += bytes & wide;
@@ -413,9 +476,11 @@ void EachInView(const void * packed, UINT first, UINT count, const void * vertic
 	planes.Set(p, clip);
 	const Block * b = Holding(packed, first);
 	const BYTE * data = (const BYTE *)(First(packed) + ((const Blocks *)packed)->count + 1);
+	const Unseen unseen(packed);
 	for (UINT i = first, end = first + count; i < end; b++) {
 		UINT from = i;
 		i = std::min((UINT)b[1].first, end);
+		if (unseen(b)) continue;
 		int seen = Seen(p, *b, from, end, false, clip, planes);
 		if (seen == OUTSIDE) continue;
 		draw(ListBlock(*b, data, (from - b->first) / 3, (i - from) / 3, seen == INSIDE));
@@ -429,7 +494,10 @@ UINT UnpackInView(const void * packed, UINT first, UINT count, const void * vert
 	UINT end = first + count - (strip ? 2 : 0), made = 0;   // of the indices that begin a triangle
 	Planes planes;
 	if (clip) planes.Set(p, *clip);
-	auto outside = [&](const Block & b, UINT from) { return Seen(p, b, from, end, strip, *clip, planes) == OUTSIDE; };
+	const Unseen unseen(packed);
+	auto outside = [&](const Block & b, UINT from) {
+		return unseen(&b) || Seen(p, b, from, end, strip, *clip, planes) == OUTSIDE;
+	};
 	const Block * b = Holding(packed, first);
 	for (UINT i = first; i < end;) {
 		UINT from = i;

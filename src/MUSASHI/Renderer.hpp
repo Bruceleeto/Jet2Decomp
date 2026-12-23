@@ -65,6 +65,13 @@ UINT RenderUnpack(const void * packed, UINT first, UINT count, void * vertices);
 UINT RenderPackIndices(const WORD * indices, UINT count, bool strip, const void * packed, void * out);
 void RenderUnpackIndices(const void * packed, UINT first, UINT count, WORD * out);
 
+// What can be seen of a stage from where (platform/draw/sight.cpp). A stage is told by its visuals: its list is opened with it
+// and closed; each of its models is named before its meshes are made (stage NULL: no longer); and where the camera is
+void RenderSightOpen(const void * stage, const char * path);
+void RenderSightClose(const void * stage);
+void RenderSightModel(const void * stage, UINT model);
+void RenderSightFrom(const void * stage, const float * camera);
+
 // ---- drawing ----
 
 // count vertices, or as many indices (NULL: the vertices in order)
