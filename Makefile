@@ -46,7 +46,7 @@ OBJS      := $(call obj,$(filter $(SOURCES),$(ORDER)) $(filter-out $(ORDER),$(SO
 # What stands in for the Xbox: src/XDK is never built. merged.cpp and cri_data.c are the game's own, in GCC's terms.
 PLATFORM   := $(wildcard platform/xbox/*.cpp platform/$(RENDERER)/*.cpp) $(if $(filter null,$(RENDERER)),,$(wildcard platform/draw/*.cpp)) platform/sound/$(SOUND).cpp $(if $(HEAP),platform/heap/heap.cpp platform/heap/kos.c)
 ifdef DREAMCAST
-PLATFORM   := $(filter-out platform/draw/input.cpp platform/pvr/window.cpp,$(PLATFORM)) platform/dreamcast/console.cpp
+PLATFORM   := $(filter-out platform/draw/input.cpp platform/pvr/window.cpp,$(PLATFORM)) $(wildcard platform/dreamcast/*.cpp)
 endif
 PLATFORM_O := $(call obj,$(PLATFORM))
 MERGED_O   := $(call obj,platform/merged.cpp platform/cri_data.c)

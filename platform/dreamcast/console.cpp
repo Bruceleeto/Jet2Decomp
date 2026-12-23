@@ -11,6 +11,7 @@
 #include "../platform.h"
 #include "../draw/draw.h"
 #include "../pvr/window.h"
+#include "sample.h"
 
 KOS_INIT_FLAGS(INIT_DEFAULT);
 
@@ -173,7 +174,7 @@ void WindowShot(const char *) {}
 // ---- the pad ----
 
 void InputStart() {}
-void InputRead() {}
+void InputRead() { SampleFrame(); }
 
 // Start, the face buttons and the triggers are the Xbox's; the pad with X held is the right stick, with Y the black and white
 // buttons and Back
